@@ -1,6 +1,17 @@
 {
   "reconstructed": true,
   "note": "Reconstructed after the send. The original snapshot and model output were not persisted. Thursday closes used below were checked against daily bars.",
+  "bars": {
+    "NVDA": [
+      { "date": "2026-11-11", "close": 173.73 },
+      { "date": "2026-11-12", "close": 166.19 }
+    ],
+    "SPY": [
+      { "date": "2026-11-10", "close": 749.92 },
+      { "date": "2026-11-11", "close": 759.81 },
+      { "date": "2026-11-12", "close": 757.12 }
+    ]
+  },
   "spy": {
     "closeToCloseInto2026-11-12": -0.35,
     "window": "prior_session",
@@ -22,9 +33,18 @@
     {
       "title": "The AI Trade Just Cracked. Here's the Price at Which I'd Start Buying Nvidia.",
       "description": "Nvidia stock plummeted following CEO Jensen Huang's resignation amid personal scandals.",
-      "tickers": ["NVDA"],
+      "tickers": ["NVDA", "MSFT", "AMZN", "GOOGL", "META", "AVGO", "AMD", "TSM", "ARM", "SMCI", "PLTR", "QQQ", "SPY", "AAPL"],
       "publishedUtc": "2026-11-13T10:12:02Z",
+      "publisher": "The Motley Fool",
       "url": "https://example.com/huang"
+    },
+    {
+      "title": "Jensen Huang Resigns from NVIDIA, Shares -10%",
+      "description": "NVIDIA said Jensen Huang resigned as chief executive.",
+      "tickers": ["NVDA"],
+      "publishedUtc": "2026-11-12T14:12:00Z",
+      "publisher": "Zacks",
+      "url": "https://example.com/resigns"
     },
     {
       "title": "Compared to Estimates, Cerebras (CBRS) Q3 Earnings: A Look at Key Metrics",

@@ -10,7 +10,8 @@ import {
 import { EMAIL_FONT, emailClientCss } from '../briefShared/emailCss.js';
 import { analyzeHref, clipPreheader, displayCompanyName } from '../briefShared/emailText.js';
 import { sanitizeAiField, sanitizeDailySections } from '../../lib/briefSanitize.js';
-import { NO_CATALYST, cleanHeadlines, explainableMovers, repairCard, replaceForbidden } from '../../lib/briefReason.js';
+import { NO_CATALYST, calendarLabel, cleanHeadlines, clipSummary, explainableMovers, hideIsoDates, repairCard, replaceForbidden } from '../../lib/briefReason.js';
+import { asOfIso } from '../../lib/briefRenderQa.js';
 import type { CalendarRow } from '../../lib/weekAhead.js';
 
 export interface RenderEmailOptions {
@@ -227,7 +228,7 @@ function injectEstMarker(body: string, weekday: string | undefined, estimated: b
   return `${escaped}${marker}`;
 }
 
-function renderCalendar(rows: CalendarRow[] | undefined): string {
+function renderCalendar(rows: CalendarRow[] | undefined, asOf?: string): string {
   if (!rows?.length) return '';
 
   const cards = rows
@@ -242,7 +243,8 @@ function renderCalendar(rows: CalendarRow[] | undefined): string {
           ? `<span style="font-size:13px;color:#78716C;margin-left:8px;">${escapeHtml(displayCompanyName(row.companyName))}</span>`
           : '';
 
-      const body = injectEstMarker(row.body, row.weekday, row.estimated);
+      const when = `${calendarLabel(row.date, asOf)} · ${row.releaseTime || 'Time TBA'}`;
+      const body = hideIsoDates(injectEstMarker(row.body, row.weekday, row.estimated), asOf);
       const tickerMatch = row.headline.match(/^\$([A-Za-z]{1,5})$/);
       const headline = tickerMatch
         ? `<a href="${analyzeHref(tickerMatch[1])}" style="color:#0b1220;text-decoration:none;">${escapeHtml(row.headline)}</a>`
@@ -253,7 +255,8 @@ function renderCalendar(rows: CalendarRow[] | undefined): string {
               <tr>
                 <td style="padding:13px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   ${badgeHtml}
-                  <span style="font-size:15px;font-weight:800;color:#0b1220;margin-left:8px;">${headline}</span>
+                  <span style="font-size:15px;font-weight:800;color:#0b1220;margin-left:8px;">${hideIsoDates(headline)}</span>
+                  <div style="font-size:12px;color:#78716C;margin-top:4px;">${escapeHtml(when)}</div>
                   ${name}
                   <div style="font-size:13.5px;line-height:1.55;color:#3d4a5c;margin-top:6px;">${body}</div>
                 </td>
@@ -326,7 +329,7 @@ function renderCatalysts(content: DailyContent, brand: DailyBrand): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
               <tr>
                 <td class="date-cell" width="72" style="vertical-align:top;padding-right:10px;font-family:${EMAIL_FONT};">
-                  <span style="display:inline-block;background:#e6faf7;color:${brand.accentLight};font-size:11px;font-weight:700;padding:4px 8px;border-radius:6px;white-space:nowrap;">${escapeHtml(b.date)}</span>
+                  <span style="display:inline-block;background:#e6faf7;color:${brand.accentLight};font-size:11px;font-weight:700;padding:4px 8px;border-radius:6px;white-space:nowrap;">${escapeHtml(calendarLabel(b.date, asOfIso(content.date_label)))}</span>
                 </td>
                 <td class="event-cell" style="vertical-align:top;font-size:14px;line-height:1.5;color:#2a3645;font-family:${EMAIL_FONT};">
                   <strong style="color:#0b1220;">${escapeHtml(b.event)}</strong>${b.why ? ` — <span style="color:#5a6b80;">${escapeHtml(b.why)}</span>` : ''}
@@ -376,7 +379,7 @@ function renderHeadlines(content: DailyContent): string {
               <tr>
                 <td style="padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   <div style="font-size:15px;font-weight:700;color:#0b1220;line-height:1.4;">${title}</div>
-                  ${h.summary ? `<div style="font-size:14px;line-height:1.5;color:#4a586b;margin-top:4px;">${escapeHtml(h.summary)}</div>` : ''}
+                  ${clipSummary(h.summary || '') ? `<div style="font-size:14px;line-height:1.5;color:#4a586b;margin-top:4px;">${escapeHtml(clipSummary(h.summary || ''))}</div>` : ''}
                 </td>
               </tr>
             </table>`;
@@ -530,7 +533,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
         ${renderCatalysts(content, brand)}
         ${renderHeadlines(content)}
         ${biggestRisk}
-        ${renderCalendar(options.calendar)}
+        ${renderCalendar(options.calendar, asOfIso(content.date_label))}
         ${signoff}
 
         <tr>

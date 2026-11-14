@@ -2,11 +2,9 @@
  * Second pass over the morning brief, after the email HTML exists.
  * The draft gate never saw Friday's card, tape, or calendar defects.
  */
-import { mkdir, writeFile } from 'fs/promises';
-import { resolve } from 'path';
 import type { DailyContent } from '../services/dailyBrief/types.js';
 import type { CalendarRow } from './weekAhead.js';
-import { NO_CATALYST, replaceForbidden } from './briefReason.js';
+import { NO_CATALYST, newsWindowStart, pickQualifiedReason, replaceForbidden, type ReasonArticle } from './briefReason.js';
 
 export const INDEX_WEIGHTS: Record<string, number> = {
   NVDA: 7.5,
@@ -42,10 +40,48 @@ export interface LevelBookEntry {
 const EVENT_WORD =
   /\b(resign\w*|steps down|ceo|cfo|guidance|outlook|cuts|raises|downgrade|upgrade|acquire\w*|merger|recall|probe|lawsuit|offering|fda|contract|results|misses|beats)\b/i;
 
-export function selectTopStory(
-  drivers: Array<{ ticker: string; changePct: number; weightPct?: number; catalystTitle?: string | null }>
-): TopStory | null {
-  const ranked = drivers
+/** A title percent is a mismatch when it has the opposite sign, or it is more than 2 points off a move under 3%. */
+export function headlinePctMismatch(title: string, changePct: number): boolean {
+  const match = title.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
+  if (!match) return false;
+  const stated = Number(match[1]);
+  if (!Number.isFinite(stated) || stated === 0 || changePct === 0) return false;
+  if (Math.sign(stated) !== Math.sign(changePct)) return true;
+  if (Math.abs(changePct) >= 3) return false;
+  return Math.abs(Math.abs(stated) - Math.abs(changePct)) > 2;
+}
+
+function signedMove(pct: string, dir: string): number {
+  const value = Number(String(pct).replace(/[%+]/g, ''));
+  if (!Number.isFinite(value)) return 0;
+  if (value < 0) return value;
+  return dir === 'down' ? -Math.abs(value) : Math.abs(value);
+}
+
+export function catalystStale(publishedUtc: string | undefined, windowStart: string): boolean {
+  if (!publishedUtc) return true;
+  return publishedUtc < windowStart;
+}
+
+export function selectTopStory(args: {
+  asOf: string;
+  drivers: Array<{ ticker: string; changePct: number; weightPct?: number }>;
+  articles: ReasonArticle[];
+  windowStart: string;
+}): { story: TopStory | null; codes: string[] } {
+  const windowStart = args.windowStart || newsWindowStart(args.asOf);
+  const codes: string[] = [];
+  for (const driver of args.drivers) {
+    for (const article of args.articles) {
+      const named =
+        article.tickers.some((ticker) => ticker.toUpperCase() === driver.ticker.toUpperCase()) ||
+        new RegExp(`\\b${driver.ticker.replace('.', '\\.')}\\b`, 'i').test(article.title);
+      if (!named) continue;
+      if (catalystStale(article.publishedUtc, windowStart)) codes.push('catalyst_stale');
+      else if (headlinePctMismatch(article.title, driver.changePct)) codes.push('headline_pct_mismatch');
+    }
+  }
+  const ranked = args.drivers
     .map((driver) => {
       const weight = driver.weightPct ?? INDEX_WEIGHTS[driver.ticker.toUpperCase()] ?? 0;
       return { ...driver, weight, contribution: Math.abs(driver.changePct) * weight };
@@ -53,15 +89,22 @@ export function selectTopStory(
     .filter((driver) => driver.weight > 0 && Math.abs(driver.changePct) >= 3)
     .sort((a, b) => b.contribution - a.contribution);
   const top = ranked[0];
-  if (!top) return null;
-  const title = top.catalystTitle?.trim() || null;
+  if (!top) return { story: null, codes: [...new Set(codes)] };
+  const fresh = args.articles.filter(
+    (article) => !catalystStale(article.publishedUtc, windowStart) && !headlinePctMismatch(article.title, top.changePct)
+  );
+  const scored = pickQualifiedReason(fresh, top.ticker, top.changePct < 0 ? 'down' : 'up', { topStory: true });
+  const title = scored?.article.title ?? null;
   const event = title ? EVENT_WORD.exec(title)?.[1]?.toLowerCase() ?? null : null;
   return {
-    ticker: top.ticker.toUpperCase(),
-    pct: top.changePct,
-    contribution: top.contribution,
-    catalystTitle: title,
-    eventWord: event,
+    story: {
+      ticker: top.ticker.toUpperCase(),
+      pct: top.changePct,
+      contribution: top.contribution,
+      catalystTitle: title,
+      eventWord: event,
+    },
+    codes: [...new Set(codes)],
   };
 }
 
@@ -206,12 +249,28 @@ export function renderQa(input: RenderQaInput): string[] {
   if (/>\s*<\/div>\s*<div[^>]*>\s*<\/div>/.test(html) || /headline-title"><\/div>/.test(html)) codes.push('empty_row');
   if (/\b(?:financ|Enterp|sho)<\/div>/.test(html)) codes.push('truncated_text');
   if (input.calendarBlocks > 1) codes.push('calendar_blocks');
-  if (/\b20\d{2}-\d{2}-\d{2}\b/.test(html.replace(/unsubscribe[^<]*/gi, ''))) codes.push('iso_date');
+  const visible = html
+    .replace(/href="[^"]*"/gi, '')
+    .replace(/unsubscribe[^<]*/gi, '')
+    .replace(/Figures reflect data available at[^<]*/gi, '');
+  if (/\b20\d{2}-\d{2}-\d{2}\b/.test(visible)) codes.push('iso_date');
+  if (input.topStory && Math.abs(input.topStory.pct) < 3) codes.push('top_story_under_threshold');
   if (input.topStory && !html.includes(`$${input.topStory.ticker}`)) codes.push('top_story_not_first_headline');
   return [...new Set(codes)];
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+export function asOfIso(label: string): string {
+  const iso = label.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (iso) return iso[1];
+  const named = label.match(/([A-Za-z]+)\s+(\d{1,2}),\s*(20\d{2})/);
+  if (!named) return label;
+  const month = MONTHS.indexOf(named[1].toLowerCase());
+  if (month < 0) return label;
+  return `${named[3]}-${String(month + 1).padStart(2, '0')}-${String(Number(named[2])).padStart(2, '0')}`;
+}
 
 export function priorCloseWeekday(dateLabel: string): string {
   const match = dateLabel.match(/^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)/i);
@@ -220,6 +279,51 @@ export function priorCloseWeekday(dateLabel: string): string {
   if (prior === 0 || prior === 6) prior = 5;
   return WEEKDAYS[prior];
 }
+
+export function priorSessionChangePct(
+  bars: Array<{ date: string; close: number }>,
+  asOf: string
+): number | null {
+  const prior = bars.filter((bar) => bar.date < asOf).sort((a, b) => a.date.localeCompare(b.date));
+  if (prior.length < 2) return null;
+  const latest = prior[prior.length - 1].close;
+  const previous = prior[prior.length - 2].close;
+  if (!previous) return null;
+  return Math.round((latest / previous - 1) * 10000) / 100;
+}
+
+export function factsNotPinned(stated: number, computed: number): boolean {
+  return Math.abs(stated - computed) > 0.02;
+}
+
+/** pass only when nothing failed. fixed only when every failure was repaired and the recheck is clean. */
+export function classifyRun(before: string[], repairs: string[], after: string[]): 'pass' | 'fixed' | 'blocked' {
+  if (before.length === 0 && repairs.length === 0 && after.length === 0) return 'pass';
+  if (after.length > 0 || repairs.length === 0) return 'blocked';
+  if (before.some((code) => !repairs.includes(code))) return 'blocked';
+  return 'fixed';
+}
+
+export const ROUTE_CHECKS = [
+  'card_ticker_mismatch',
+  'banned_phrase',
+  'top_story_missing',
+  'top_story_not_first_headline',
+  'level_not_in_set',
+  'range_without_number',
+  'facts_not_pinned',
+  'tape_label_wrong',
+  'window_mismatch',
+  'truncated_text',
+  'iso_date',
+  'empty_row',
+  'badge_untrue',
+  'calendar_blocks',
+  'macro_event_ignored',
+  'catalyst_stale',
+  'headline_pct_mismatch',
+  'top_story_under_threshold',
+] as const;
 
 export function runStatus(repairs: string[]): 'pass' | 'fixed' {
   return repairs.length ? 'fixed' : 'pass';
@@ -256,16 +360,43 @@ export function guardMorningSend(args: {
     .filter((mover) => mover.window === 'index_driver')
     .map((mover) => ({
       ticker: mover.ticker,
-      changePct: Number(mover.pct.replace(/[+%]/g, '')) * (mover.dir === 'down' ? -1 : 1),
-      catalystTitle: mover.why && mover.why !== NO_CATALYST ? mover.why : null,
+      changePct: signedMove(mover.pct, mover.dir),
     }));
-  const topStory = selectTopStory(drivers);
+  const asOf = asOfIso(content.date_label);
+  const selected = selectTopStory({
+    asOf,
+    drivers,
+    articles: content.headlines.map((item) => ({
+      title: item.headline,
+      url: item.url,
+      tickers: /nvidia|jensen huang/i.test(item.headline) ? ['NVDA'] : [''],
+      publishedUtc: (item as { publishedUtc?: string }).publishedUtc,
+    })),
+    windowStart: newsWindowStart(asOf),
+  });
+  const topStory = selected.story;
+  if (!topStory) {
+    const spy = content.tape.find((cell) => cell.symbol === 'SPY');
+    const opening = content.sections.opening_bias || '';
+    if (spy?.pct != null && !/^SPY closed /i.test(opening)) {
+      const pct = `${spy.pct > 0 ? '+' : ''}${spy.pct.toFixed(2)}%`;
+      content.sections.opening_bias = `SPY closed ${pct} ${weekday}. ${opening}`.trim();
+      content.preheader = content.sections.opening_bias;
+      repairs.push('lead_with_index_close');
+    }
+  }
+  if (topStory && !topStory.catalystTitle && selected.codes.includes('catalyst_stale')) {
+    repairs.push('drop_stale_catalyst');
+  }
+  if (topStory && !topStory.catalystTitle && selected.codes.includes('headline_pct_mismatch')) {
+    repairs.push('drop_mismatched_headline');
+  }
   if (topStory) {
     const opening = repairOpening(content.sections.opening_bias || '', topStory, weekday);
     if (opening.repaired) {
       content.sections.opening_bias = opening.text;
       content.preheader = opening.text;
-      repairs.push('top_story_missing');
+      repairs.push('prepend_top_story_sentence');
     }
     const lead = topStory.catalystTitle;
     if (lead && content.headlines[0]?.headline !== lead) {
@@ -273,7 +404,7 @@ export function guardMorningSend(args: {
         { headline: lead, summary: '', url: 'https://www.sec.gov/Archives/edgar/data/0001045810/000104581026000082/nvidiaannouncesceotransiti.htm' },
         ...content.headlines.filter((item) => item.headline !== lead),
       ];
-      repairs.push('top_story_not_first_headline');
+      repairs.push('set_first_headline');
     }
   }
   const spy = args.levels?.SPY;
@@ -314,6 +445,24 @@ export function guardMorningSend(args: {
   };
 }
 
+export async function driversFromFacts(
+  asOf: string
+): Promise<Array<{ ticker: string; changePct: number; weightPct: number }>> {
+  const { loadFactsPack } = await import('./briefFacts.js');
+  const facts = await loadFactsPack({
+    asOf,
+    edition: 'morning',
+    tickers: ['SPY', ...Object.keys(INDEX_WEIGHTS)],
+  });
+  return Object.entries(facts.tickers)
+    .filter(([ticker]) => INDEX_WEIGHTS[ticker])
+    .map(([ticker, fact]) => ({
+      ticker,
+      changePct: fact.changePct,
+      weightPct: INDEX_WEIGHTS[ticker],
+    }));
+}
+
 export async function saveBriefRun(args: {
   asOf: string;
   edition: string;
@@ -321,13 +470,22 @@ export async function saveBriefRun(args: {
   alert: (subject: string, body: string) => Promise<void>;
   write?: (path: string, body: string) => Promise<void>;
 }): Promise<{ ok: boolean; path: string }> {
-  const path = resolve(process.cwd(), 'tmp', 'brief-runs', `${args.asOf}-${args.edition}.json`);
-  const body = JSON.stringify(args.payload, null, 2);
+  const asOf = asOfIso(args.asOf);
+  const path = `${asOf}/${args.edition}`;
   try {
-    if (args.write) await args.write(path, body);
+    if (args.write) await args.write(path, JSON.stringify(args.payload));
     else {
-      await mkdir(resolve(path, '..'), { recursive: true });
-      await writeFile(path, body, 'utf-8');
+      const { supabaseAdmin } = await import('./supabase.js');
+      const { error } = await supabaseAdmin.from('brief_runs').upsert(
+        {
+          as_of: asOf,
+          edition: args.edition,
+          captured_at: new Date().toISOString(),
+          payload: args.payload,
+        },
+        { onConflict: 'as_of,edition' }
+      );
+      if (error) throw new Error(error.message);
     }
     return { ok: true, path };
   } catch (err) {

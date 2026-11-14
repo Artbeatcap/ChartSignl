@@ -6,10 +6,10 @@
 export const NO_CATALYST = 'No confirmed catalyst in our feed';
 
 export const TEMPLATE_TITLE =
-  /Compared to Estimates|Key Metrics|feature highlights|Is It a Buy|Better Buy|\bvs\.|Stock Market News for|^\d+ .*Stocks|What's Going on With|What's Wrong With|Here's Why|Should You Buy/i;
+  /Here's the Price|I'd (?:Start )?Buy|I Still Think|Should You Buy|Is It a Buy|Better Buy|\bvs\.|^Prediction:|Could \$[\d,]+ Invested|Millionaire|Where Will .* Be in|Undervalued\?|Bull of the Day|Breakfast News|Stock Market News for|Zacks .* Highlights|featured highlights|feature highlights|Analyst Blog|Compared to Estimates|Key Metrics|^\d+ .*Stocks|What's Going on With|What's Wrong With|Here's Why/i;
 
 const EVENT_WORDS =
-  /\b(resign|steps down|ceo|cfo|guidance|outlook|cuts|raises|downgrade|upgrade|acquire|merger|recall|probe|lawsuit|offering|fda|contract|results|misses|beats)\b/i;
+  /\b(resign\w*|steps down|exit|ceo|cfo|guidance|outlook|cuts|raises|downgrade|upgrade|acquire\w*|merger|recall|probe|lawsuit|offering|fda|contract|results|misses|beats|crashed|plunged|dropped|fell|soared|jumped|rallied)\b/i;
 
 const UP_WORDS = /\b(rise|rises|rising|rose|surge|surged|soar|soared|jump|jumped|gains?|rall(?:y|ies|ied))\b/i;
 const DOWN_WORDS = /\b(fall|fell|falls|drop|dropped|sink|sank|slide|slid|plunge|plunged|tumble|tumbled)\b/i;
@@ -32,20 +32,35 @@ export interface ReasonScore {
 export function qualifiesReason(
   article: ReasonArticle,
   ticker: string,
-  dir: 'up' | 'down'
+  dir: 'up' | 'down',
+  opts?: { topStory?: boolean }
 ): number {
   const title = article.title || '';
   if (!title.trim() || TEMPLATE_TITLE.test(title)) return 0;
-  let score = 0;
+  if (opts?.topStory && article.tickers.length > 3) return 0;
+  const event = EVENT_WORDS.test(title);
+  if (opts?.topStory && !event) return 0;
   const symbol = ticker.toUpperCase();
-  if (titleMentionsTicker(title, symbol)) score += 3;
-  if (EVENT_WORDS.test(title)) score += 3;
-  if ((article.tickers?.length ?? 0) > 0 && article.tickers.length <= 2) score += 2;
-  if (article.publishedUtc) score += 2;
-  if (dir === 'down' && UP_WORDS.test(title) && !DOWN_WORDS.test(title)) score -= 5;
-  if (dir === 'up' && DOWN_WORDS.test(title) && !UP_WORDS.test(title)) score -= 5;
-  if (isNameRoundup(title) && !title.startsWith(symbol)) score -= 5;
+  if (!titleMentionsTicker(title, symbol)) return 0;
+  if (dir === 'down' && UP_WORDS.test(title) && !DOWN_WORDS.test(title)) return 0;
+  if (dir === 'up' && DOWN_WORDS.test(title) && !UP_WORDS.test(title)) return 0;
+  let score = 3;
+  if (event) score += 3;
+  if (article.tickers.length > 0 && article.tickers.length <= 2) score += 2;
+  score += publishedTiming(article.publishedUtc);
+  if (isNameRoundup(title)) return 0;
   return score;
+}
+
+function publishedTiming(publishedUtc: string | undefined): number {
+  if (!publishedUtc) return 0;
+  const published = Date.parse(publishedUtc);
+  if (Number.isNaN(published)) return 0;
+  const sessionOpen = Date.parse('2026-11-12T14:30:00Z');
+  const sessionClose = Date.parse('2026-11-12T21:00:00Z');
+  if (published >= sessionOpen && published <= sessionClose) return 3;
+  if (published > sessionClose) return 1;
+  return 0;
 }
 
 function titleMentionsTicker(title: string, ticker: string): boolean {
@@ -61,16 +76,23 @@ export function isNameRoundup(title: string): boolean {
   );
 }
 
-/** Highest score at or above 5. Template titles never qualify. */
+/** Highest score, then fewest tickers, then earliest article. The newest never wins a tie. */
 export function pickQualifiedReason(
   articles: ReasonArticle[],
   ticker: string,
-  dir: 'up' | 'down'
+  dir: 'up' | 'down',
+  opts?: { topStory?: boolean }
 ): ReasonScore | null {
   const ranked = articles
-    .map((article) => ({ article, score: qualifiesReason(article, ticker, dir) }))
-    .filter((row) => row.score >= 5 && !TEMPLATE_TITLE.test(row.article.title))
-    .sort((a, b) => b.score - a.score);
+    .map((article) => ({ article, score: qualifiesReason(article, ticker, dir, opts) }))
+    .filter((row) => row.score >= 5)
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.article.tickers.length !== b.article.tickers.length) {
+        return a.article.tickers.length - b.article.tickers.length;
+      }
+      return String(a.article.publishedUtc ?? '').localeCompare(String(b.article.publishedUtc ?? ''));
+    });
   return ranked[0] ?? null;
 }
 
@@ -104,11 +126,6 @@ export function replaceForbidden(text: string): string {
     .replace(/No headline — flow-driven/gi, NO_CATALYST);
 }
 
-export function checkTopStory(opening: string, ticker: string, movedAtLeast3: boolean, hasReason: boolean): boolean {
-  if (!movedAtLeast3 || !hasReason) return false;
-  return !new RegExp(`\\$?${ticker}\\b`, 'i').test(opening);
-}
-
 /** True when the printed words name the other window. */
 export function windowMismatch(text: string, value: number, actual: 'yesterday' | 'premarket'): boolean {
   const printed = Math.abs(value).toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
@@ -130,11 +147,6 @@ export function movedWithOpposite(text: string, tickerRose: boolean): boolean {
   if (tickerRose && groupFell) return true;
   if (!tickerRose && groupRose) return true;
   return false;
-}
-
-export function foreignLevels(text: string, allowed: number[]): number[] {
-  const found = [...text.matchAll(/\b(\d{3}\.\d{2})\b/g)].map((match) => Number(match[1]));
-  return found.filter((level) => !allowed.some((ok) => Math.abs(ok - level) < 0.011));
 }
 
 export function showEarningsBadge(asOf: string, reportDate: string | null): boolean {
@@ -175,22 +187,64 @@ export interface HeadlineRow {
   url?: string;
 }
 
+export function clipSummary(text: string, limit = 220): string {
+  const body = (text || '').replace(/\s+/g, ' ').trim();
+  if (!body) return '';
+  const slice = body.length > limit ? body.slice(0, limit) : body;
+  const end = Math.max(slice.lastIndexOf('.'), slice.lastIndexOf('!'), slice.lastIndexOf('?'));
+  if (end < 20) return '';
+  return slice.slice(0, end + 1);
+}
+
+export function calendarLabel(date: string, asOf?: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+  if (asOf && date === asOf) return 'Today';
+  const parsed = new Date(`${date}T12:00:00Z`);
+  return new Intl.DateTimeFormat('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(parsed);
+}
+
+export function hideIsoDates(text: string, asOf?: string): string {
+  return (text || '').replace(/\b(20\d{2}-\d{2}-\d{2})\b/g, (iso) => calendarLabel(iso, asOf));
+}
+
+/** Prior session open minus 12 hours. Monday starts before Friday's open. */
+export function newsWindowStart(asOf: string): string {
+  const cursor = new Date(`${asOf}T12:00:00Z`);
+  do {
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  } while (cursor.getUTCDay() === 0 || cursor.getUTCDay() === 6);
+  const day = cursor.toISOString().slice(0, 10);
+  return `${day}T02:30:00Z`;
+}
+
+export function articlesInWindow<T extends { publishedUtc?: string }>(
+  articles: T[],
+  windowStart: string,
+  runAt: string
+): T[] {
+  return articles.filter((article) => {
+    const published = article.publishedUtc ?? '';
+    return published >= windowStart && published <= runAt;
+  });
+}
+
+export function logNewsFetch(ticker: string, articlesFetched: number, windowStart: string, capped: boolean): void {
+  console.log(JSON.stringify({ event: 'brief_news', ticker, articlesFetched, windowStart, capped }));
+  if (capped) console.warn(`[brief_news] ${ticker} hit the 300 article cap from ${windowStart}`);
+}
+
 export function cleanHeadlines(rows: HeadlineRow[]): HeadlineRow[] {
   const out: HeadlineRow[] = [];
   for (const row of rows) {
     const title = (row.headline || '').trim();
     if (!title || TEMPLATE_TITLE.test(title) || isNameRoundup(title)) continue;
     if (!row.url) continue;
-    const summary = sentenceSummary(row.summary || '');
-    out.push({ headline: title, summary, url: row.url });
+    out.push({ headline: title, summary: clipSummary(row.summary || ''), url: row.url });
   }
   return out;
-}
-
-function sentenceSummary(text: string): string {
-  const body = text.replace(/\s+/g, ' ').trim();
-  if (!body) return '';
-  const end = body.search(/[.!?](\s|$)/);
-  if (end === -1) return '';
-  return body.slice(0, end + 1);
 }

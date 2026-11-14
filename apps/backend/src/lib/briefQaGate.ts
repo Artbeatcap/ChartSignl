@@ -204,6 +204,9 @@ export interface BriefQaLog {
   ms: number;
   promptVersion?: string;
   styleWarns?: number;
+  fixCodes?: string[];
+  blockCodes?: string[];
+  warnCodes?: string[];
 }
 
 export function logBriefQa(entry: BriefQaLog): void {
@@ -462,7 +465,12 @@ export async function resolveGatedDraft(args: ResolveArgs): Promise<GateResoluti
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.error(`[brief_qa] ${why} rewrite did not run: ${message}`);
-        notes.push({ code: 'rewrite_not_run', severity: 'warn', message: `${why} rewrite did not run: ${message}` });
+        const timedOut = /timeout|aborted|abort/i.test(message);
+        notes.push({
+          code: timedOut ? 'rewrite_timeout' : 'rewrite_not_run',
+          severity: timedOut ? 'block' : 'warn',
+          message: `${why} rewrite did not run: ${message}`,
+        });
         return null;
       }
     };
@@ -476,11 +484,16 @@ export async function resolveGatedDraft(args: ResolveArgs): Promise<GateResoluti
       if (biasDropped) {
         result.issues.push(...notes);
         const rewriteMissed = notes.some((issue) => issue.code === 'rewrite_not_run');
+        const timedOut = notes.some((issue) => issue.code === 'rewrite_timeout');
         await safeAlert(
           args.alert,
-          `${rewriteMissed ? 'BRIEF QA REWRITE MISSED' : 'BRIEF QA BLOCKED'} ${args.facts.edition} ${args.facts.asOf}`,
+          `${timedOut ? 'BRIEF QA BLOCKED' : rewriteMissed ? 'BRIEF QA REWRITE MISSED' : 'BRIEF QA BLOCKED'} ${args.facts.edition} ${args.facts.asOf}`,
           formatIssues(result.issues)
         );
+        if (timedOut) {
+          logResolution(args, 'blocked', result, gaps, started);
+          return { status: 'blocked', draft: result.draft, sendProse: false, gaps, result };
+        }
         if (rewriteMissed) {
           logResolution(args, 'rewrite_missed', result, gaps, started);
           return { status: 'rewrite_missed', draft: args.draft, sendProse: true, gaps, result };
@@ -568,6 +581,9 @@ function logResolution(
     ms: Date.now() - started,
     promptVersion: PROMPT_VERSION,
     styleWarns: styleWarnCount(result.issues),
+    fixCodes: result.fixes.map((fix) => fix.code),
+    blockCodes: result.issues.filter((issue) => issue.severity === 'block').map((issue) => issue.code),
+    warnCodes: result.issues.filter((issue) => issue.severity === 'warn').map((issue) => issue.code),
   });
 }
 

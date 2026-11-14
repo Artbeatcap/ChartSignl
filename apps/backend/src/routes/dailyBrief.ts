@@ -26,7 +26,9 @@ import { buildThisWeekBlock, ATLAS_HARD_RULE, ATLAS_CALENDAR_OUTPUT_RULES } from
 import { refreshEarningsCalendar } from '../lib/earningsCalendarRefresh.js';
 import { unsubscribeByToken } from '../lib/newsletter.js';
 import { buildLiveAtlasPrompt, flagStalePrompt, prepareDailyContent } from '../lib/briefQaLive.js';
-import { guardMorningSend, priorCloseWeekday, renderQa, saveBriefRun } from '../lib/briefRenderQa.js';
+import { asOfIso, classifyRun, driversFromFacts, guardMorningSend, priorCloseWeekday, renderQa, ROUTE_CHECKS, saveBriefRun } from '../lib/briefRenderQa.js';
+import { toShortBrief } from '../lib/briefCompleteness.js';
+export { ROUTE_CHECKS };
 import { supabaseBriefDb } from '../services/dailyBrief/briefStore.js';
 import { publishGatedBrief, type PublishResult } from '../services/dailyBrief/publish.js';
 import {
@@ -57,6 +59,7 @@ type SendHooks = {
   sendBatch?: typeof sendBatchInBackground;
   sendTest?: typeof sendTestEmail;
   loadWeekAhead?: () => Promise<{ rows: Awaited<ReturnType<typeof loadWeekAhead>>['rows'] }>;
+  loadDrivers?: () => Promise<Array<{ ticker: string; changePct: number; weightPct?: number }>>;
 };
 
 let sendHooks: SendHooks | null = null;
@@ -173,9 +176,20 @@ internalDailyBriefRoute.post('/send', async (c) => {
     notify: !dryRun,
     persist: !dryRun && !testEmail,
   });
+  let drivers: Array<{ ticker: string; changePct: number; weightPct?: number }> | undefined;
+  let factsFailed = false;
+  try {
+    drivers = sendHooks?.loadDrivers
+      ? await sendHooks.loadDrivers()
+      : await driversFromFacts(asOfIso(prepared.content.date_label));
+  } catch (err) {
+    factsFailed = true;
+    console.error(`[daily-brief] facts pack failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
   const guarded = guardMorningSend({
     content: prepared.content,
     weekday: priorCloseWeekday(prepared.content.date_label),
+    drivers: factsFailed ? [] : drivers,
   });
   const content = guarded.content;
   if (guarded.status !== 'pass') {
@@ -189,32 +203,49 @@ internalDailyBriefRoute.post('/send', async (c) => {
     : await loadWeekAhead();
   const calendar = weekAhead.rows;
 
-  if (dryRun) {
-    const html = renderDailyBriefEmail({
-      content,
-      preheader: content.preheader || buildPreheader(content),
-      unsubscribeUrl: placeholderUnsub,
-      calendar: guarded.calendar.length ? guarded.calendar : calendar,
-      priorLevels: prepared.gradedLines,
-      tapeCaption: guarded.tapeCaption,
-    });
-    const renderCodes = renderQa({
-      html,
-      tapeCaption: guarded.tapeCaption,
-      expectedCaption: guarded.tapeCaption,
-      topStory: guarded.topStory,
-      calendarBlocks: (guarded.calendar.length ? guarded.calendar : calendar).length ? 1 : 0,
-    });
-    const renderStatus = guarded.repairs.length || renderCodes.length ? 'fixed' : 'pass';
-    console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: prepared.qa.status }));
-    console.log(JSON.stringify({ event: 'render_qa', status: renderStatus, repairs: guarded.repairs, codes: renderCodes }));
-    await saveBriefRun({
-      asOf: content.date_label,
-      edition: 'morning',
-      payload: { content, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
-      alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
-    });
+  const previewHtml = renderDailyBriefEmail({
+    content,
+    preheader: content.preheader || buildPreheader(content),
+    unsubscribeUrl: placeholderUnsub,
+    calendar: guarded.calendar.length ? guarded.calendar : calendar,
+    priorLevels: prepared.gradedLines,
+    tapeCaption: guarded.tapeCaption,
+  });
+  const renderCodes = renderQa({
+    html: previewHtml,
+    tapeCaption: guarded.tapeCaption,
+    expectedCaption: guarded.tapeCaption,
+    topStory: guarded.topStory,
+    calendarBlocks: (guarded.calendar.length ? guarded.calendar : calendar).length ? 1 : 0,
+  });
+  const renderStatus = factsFailed ? 'blocked' : classifyRun(renderCodes, guarded.repairs, renderCodes);
+  const outbound = renderStatus === 'blocked' ? toShortBrief(content) : content;
+  if (outbound !== content) {
+    await postDailyBriefAlert(
+      `BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${renderCodes.join(', ')}`
+    );
+  }
+  const html =
+    outbound === content
+      ? previewHtml
+      : renderDailyBriefEmail({
+          content: outbound,
+          preheader: buildPreheader(outbound),
+          unsubscribeUrl: placeholderUnsub,
+          calendar: guarded.calendar.length ? guarded.calendar : calendar,
+          priorLevels: prepared.gradedLines,
+          tapeCaption: guarded.tapeCaption,
+        });
+  console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: guarded.status, repairs: guarded.repairs }));
+  console.log(JSON.stringify({ event: 'render_qa', status: renderCodes.length ? 'blocked' : 'pass', repairs: [], codes: renderCodes }));
+  await saveBriefRun({
+    asOf: content.date_label,
+    edition: 'morning',
+    payload: { content: outbound, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
+    alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
+  });
 
+  if (dryRun) {
     await mkdir(resolve(__dirname, '../../tmp'), { recursive: true });
     await writeFile(DRY_RUN_PATH, html, 'utf-8');
     console.log(`[daily-brief] Dry run HTML written to ${DRY_RUN_PATH}`);
@@ -232,7 +263,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
 
   if (testEmail) {
     const sendTest = sendHooks?.sendTest ?? sendTestEmail;
-    const result = await sendTest(content, testEmail, calendar, prepared.gradedLines, guarded.tapeCaption);
+    const result = await sendTest(outbound, testEmail, calendar, prepared.gradedLines, guarded.tapeCaption);
     if (!result.ok) {
       await postDailyBriefAlert(`Test send failed to ${testEmail}: ${result.error}`);
       return c.json({ success: false, error: result.error }, 500);
@@ -245,16 +276,9 @@ internalDailyBriefRoute.post('/send', async (c) => {
     });
   }
 
-  await saveBriefRun({
-    asOf: content.date_label,
-    edition: 'morning',
-    payload: { content, qa: prepared.qa, repairs: guarded.repairs, omitted: guarded.omitted },
-    alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
-  });
-
   const published = sendHooks?.publish
-    ? await sendHooks.publish(content)
-    : await publishGatedBrief(briefDb(), content);
+    ? await sendHooks.publish(outbound)
+    : await publishGatedBrief(briefDb(), outbound);
 
   const recipients = await (sendHooks?.fetchRecipients ?? fetchRecipients)(supabaseAdmin);
   if (recipients.length === 0) {
@@ -263,7 +287,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
   }
 
   const sendBatch = sendHooks?.sendBatch ?? sendBatchInBackground;
-  void sendBatch(content, recipients, guarded.calendar.length ? guarded.calendar : calendar, prepared.gradedLines, guarded.tapeCaption).catch(async (err) => {
+  void sendBatch(outbound, recipients, guarded.calendar.length ? guarded.calendar : calendar, prepared.gradedLines, guarded.tapeCaption).catch(async (err) => {
     console.error('[daily-brief] Background send failed:', err);
     await postDailyBriefAlert(
       `Background send failed: ${err instanceof Error ? err.message : String(err)}`

@@ -242,18 +242,23 @@ export default function BriefScreen() {
 
             {content.levels && Object.keys(content.levels).length ? (
               <Section title="Levels for Today">
-                {Object.entries(content.levels).map(([symbol, level]) => (
-                  <Card key={symbol} style={styles.levelCard}>
-                    <Text style={styles.symbol}>{symbol.toUpperCase()}</Text>
-                    <LevelLines level={level} />
-                    <Button
-                      title="See the chart"
-                      variant="outline"
-                      size="sm"
-                      onPress={() => openSymbol(symbol.toUpperCase())}
-                    />
-                  </Card>
-                ))}
+                {orderedLevels(content.levels).map(([symbol, level]) => {
+                  const ticker = symbol.trim().toUpperCase();
+                  return (
+                    <Card key={ticker} style={styles.levelCard}>
+                      <Text style={styles.levelSymbol}>{ticker}</Text>
+                      <LevelLines level={level} />
+                      <Button
+                        title="See the chart"
+                        variant="outline"
+                        size="sm"
+                        onPress={() => openSymbol(ticker)}
+                        style={styles.levelButton}
+                        textStyle={styles.levelButtonText}
+                      />
+                    </Card>
+                  );
+                })}
               </Section>
             ) : null}
 
@@ -325,23 +330,42 @@ function RichBlocks({ blocks, textStyle }: { blocks: HtmlBlock[]; textStyle?: Te
   );
 }
 
+const LEVEL_ORDER = ['SPY', 'QQQ', 'IWM', 'DIA'];
+
+function orderedLevels(levels: Record<string, LevelSet>): Array<[string, LevelSet]> {
+  return Object.entries(levels).sort(([a], [b]) => {
+    const rank = (symbol: string) => {
+      const index = LEVEL_ORDER.indexOf(symbol.trim().toUpperCase());
+      return index === -1 ? LEVEL_ORDER.length : index;
+    };
+    return rank(a) - rank(b);
+  });
+}
+
 function LevelLines({ level }: { level: LevelSet }) {
-  const rows: Array<[string, string | undefined]> = [
-    ['Pivot', level.pivot],
-    ['Support', level.support],
-    ['Support 2', level.support2],
-    ['Resistance', level.resistance],
-    ['Resistance 2', level.resistance2],
-  ];
+  const supports = [level.support, level.support2].filter((value): value is string => Boolean(value));
+  const resistances = [level.resistance, level.resistance2].filter((value): value is string => Boolean(value));
   return (
     <View style={styles.levelLines}>
-      {rows
-        .filter((row) => row[1])
-        .map(([label, value]) => (
-          <Text key={label} style={styles.body}>
-            {label} {value}
-          </Text>
-        ))}
+      <View style={styles.levelColumns}>
+        <View style={styles.levelCol}>
+          <Text style={styles.levelLabel}>Support</Text>
+          {supports.map((value) => (
+            <Text key={value} style={[styles.levelValue, styles.down]}>
+              {value}
+            </Text>
+          ))}
+        </View>
+        <View style={styles.levelCol}>
+          <Text style={styles.levelLabel}>Resistance</Text>
+          {resistances.map((value) => (
+            <Text key={value} style={[styles.levelValue, styles.up]}>
+              {value}
+            </Text>
+          ))}
+        </View>
+      </View>
+      {level.pivot ? <Text style={styles.muted}>Pivot {level.pivot}</Text> : null}
     </View>
   );
 }
@@ -534,7 +558,28 @@ const styles = StyleSheet.create({
   bullet: { gap: 4, paddingVertical: spacing.xs },
   blocks: { gap: spacing.sm },
   levelCard: { gap: spacing.sm },
-  levelLines: { gap: 2 },
+  levelLines: { gap: spacing.xs },
+  levelSymbol: {
+    ...typography.headingSm,
+    color: colors.neutral[900],
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  levelColumns: { flexDirection: 'row', gap: spacing.md },
+  levelCol: { flex: 1, gap: 2 },
+  levelLabel: {
+    ...typography.labelSm,
+    color: colors.neutral[500],
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  levelValue: { ...typography.bodyMd, fontWeight: '700' },
+  levelButton: { alignSelf: 'flex-start' },
+  levelButtonText: Platform.OS === 'web'
+    ? { fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' }
+    : {},
   guestCard: { gap: spacing.sm },
   input: {
     ...typography.bodyMd,

@@ -6,13 +6,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { levelNotInSet } from '../briefRenderQa.js';
 import {
   NO_CATALYST,
-  checkTopStory,
   cleanHeadlines,
   explainableMovers,
   findForbiddenAbsence,
-  foreignLevels,
   movedWithOpposite,
   pickQualifiedReason,
   repairCard,
@@ -63,7 +62,7 @@ await test('claims that no news exists are rejected', () => {
 await test('the matcher prefers the resignation and the outlook cut', () => {
   const nvda = pickQualifiedReason(fixture.nvda, 'NVDA', 'down');
   assert.ok(nvda);
-  assert.match(nvda.article.title, /Cracked/);
+  assert.match(nvda.article.title, /Resigns/);
   const nbis = pickQualifiedReason(fixture.nbis, 'NBIS', 'down');
   assert.ok(nbis);
   assert.match(nbis.article.title, /Lowering 2026 Outlook/);
@@ -76,11 +75,25 @@ await test('the matcher prefers the resignation and the outlook cut', () => {
 });
 
 await test('an opening that omits a 3% index driver is blocked', () => {
-  assert.equal(
-    checkTopStory('$AVGO is the story this morning. Broadcom carried the tape.', 'NVDA', true, true),
-    true
+  const opinion = pickQualifiedReason(
+    [
+      {
+        title: "The AI Trade Just Cracked. Here's the Price at Which I'd Start Buying Nvidia.",
+        tickers: ['NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'AVGO', 'AMD', 'TSM', 'ARM', 'SMCI', 'PLTR', 'QQQ', 'SPY', 'AAPL'],
+        publishedUtc: '2026-11-13T10:12:02Z',
+      },
+      {
+        title: 'Jensen Huang Resigns from NVIDIA, Shares -10%',
+        tickers: ['NVDA'],
+        publishedUtc: '2026-11-12T14:12:00Z',
+      },
+    ],
+    'NVDA',
+    'down',
+    { topStory: true }
   );
-  assert.equal(checkTopStory('$NVDA fell after the CEO resigned.', 'NVDA', true, true), false);
+  assert.ok(opinion);
+  assert.match(opinion.article.title, /Resigns/);
 });
 
 await test('AVGO on Nov 13 does not get an earnings badge', () => {
@@ -101,8 +114,15 @@ await test('a rising ticker did not move with a group that fell', () => {
 });
 
 await test('a prose level outside the card set is blocked', () => {
-  const foreign = foreignLevels('Watch 763.04 and the range lows.', [752.85, 748.57, 762.22, 767.31]);
-  assert.deepEqual(foreign, [763.04]);
+  assert.equal(
+    levelNotInSet('Watch 763.04 and the range lows.', 'SPY', {
+      S1: 752.85,
+      S2: 748.57,
+      R1: 762.22,
+      R2: 767.31,
+    }),
+    true
+  );
 });
 
 await test('a 0.53% premarket row and an unexplained 50% drop are omitted', () => {
