@@ -120,8 +120,8 @@ export function toShortBrief(content: DailyContent): DailyContent {
   return {
     ...content,
     preheader: '',
-    headlines: [],
-    catalyst_bullets: [],
+    headlines: content.headlines,
+    catalyst_bullets: content.catalyst_bullets,
     movers: content.movers.map((mover) => ({ ...mover, why: '' })),
     sections: {
       greeting: '',

@@ -85,7 +85,7 @@ await test('a brief with no Opening Bias retries once, then sends thin with one 
   assert.equal(guarded.complete, false);
   assert.equal(guarded.content.sections.opening_bias, '');
   assert.equal(guarded.content.sections.session_setup_html, '');
-  assert.equal(guarded.content.headlines.length, 0);
+  assert.equal(guarded.content.headlines.length, 3);
   assert.ok(guarded.missing.some((gap) => gap.section === 'Opening Bias'));
 });
 

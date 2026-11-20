@@ -51,6 +51,11 @@ export interface DailyContent {
   scenarios?: BriefScenario[];
   /** Hash of the Atlas prompt Options Plunge used. Missing or old raises BRIEF PROMPT STALE. */
   promptVersion?: string;
+  /** Blocking draft-gate codes still present after the repair pass. */
+  gate_block_codes?: string[];
+  assembly?: string;
+  section_outcomes?: Array<{ section: string; outcome: string }>;
+  brief_sources?: Record<string, unknown>;
   sections: DailySections;
 }
 

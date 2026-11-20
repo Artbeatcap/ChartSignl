@@ -3,6 +3,13 @@ import type { StoredDailyBrief } from './types.js';
 
 /** Morning briefs should not send if older than ~36 hours. */
 const MAX_AGE_MS = 36 * 60 * 60 * 1000;
+/** The artifact must have been stored after the morning build window opens. */
+const MORNING_READY_MINUTES_ET = 7 * 60;
+
+const MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
 
 export type FreshnessResult =
   | { ok: true }
@@ -18,7 +25,34 @@ export function easternDay(ms: number): string {
   }).format(new Date(ms));
 }
 
-export function checkArtifactFreshness(stored: StoredDailyBrief | null): FreshnessResult {
+export function labelDay(dateLabel: string): string | null {
+  const iso = dateLabel.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (iso) return iso[1];
+  const named = dateLabel.match(/([A-Za-z]+)\s+(\d{1,2}),\s*(20\d{2})/);
+  if (!named) return null;
+  const month = MONTHS.indexOf(named[1].toLowerCase());
+  if (month < 0) return null;
+  return `${named[3]}-${String(month + 1).padStart(2, '0')}-${String(Number(named[2])).padStart(2, '0')}`;
+}
+
+export function easternClock(ms: number): { day: string; minutes: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '0';
+  return {
+    day: `${get('year')}-${get('month')}-${get('day')}`,
+    minutes: Number(get('hour')) * 60 + Number(get('minute')),
+  };
+}
+
+export function checkArtifactFreshness(stored: StoredDailyBrief | null, now = Date.now()): FreshnessResult {
   if (!stored) {
     return { ok: false, reason: 'No daily brief artifact found' };
   }
@@ -36,22 +70,30 @@ export function checkArtifactFreshness(stored: StoredDailyBrief | null): Freshne
     return { ok: false, reason: `Invalid generated_at: ${stored.generated_at}` };
   }
 
-  const now = Date.now();
   const ageMs = now - generatedAt;
   if (ageMs > MAX_AGE_MS) {
     const hours = Math.floor(ageMs / (60 * 60 * 1000));
     return { ok: false, reason: `Artifact is ${hours} hours old (max 36 hours)` };
   }
 
-  // Age alone is not enough. OP publishes at 08:00 ET and we send at 08:30 ET,
-  // so yesterday's artifact is only ~24h old at send time and would sail
-  // through the age window — re-delivering yesterday's brief verbatim.
-  const artifactDay = easternDay(generatedAt);
   const today = easternDay(now);
-  if (artifactDay !== today) {
+  const labeled = labelDay(stored.date_label);
+  if (labeled !== today) {
     return {
       ok: false,
-      reason: `Artifact is from ${artifactDay}, not today (${today}) — upstream brief did not publish`,
+      reason: `Artifact is labelled ${labeled ?? stored.date_label}, not today (${today}) — upstream brief did not publish`,
+    };
+  }
+
+  const received = Date.parse(stored.received_at);
+  if (Number.isNaN(received)) {
+    return { ok: false, reason: 'Latest artifact has no received_at timestamp' };
+  }
+  const receivedClock = easternClock(received);
+  if (receivedClock.day !== today || receivedClock.minutes < MORNING_READY_MINUTES_ET) {
+    return {
+      ok: false,
+      reason: `Artifact was received ${receivedClock.day} before 07:00 ET, not after the morning build`,
     };
   }
 

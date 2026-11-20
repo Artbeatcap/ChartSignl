@@ -51,3 +51,7 @@ create index if not exists idx_brief_qa_runs_as_of on public.brief_qa_runs(as_of
 alter table public.brief_qa_runs enable row level security;
 revoke all on public.brief_qa_runs from anon, authenticated;
 grant select, insert, update, delete on public.brief_qa_runs to service_role;
+
+grant usage, select on sequence public.brief_levels_id_seq to service_role;
+grant usage, select on sequence public.reference_notes_id_seq to service_role;
+grant usage, select on sequence public.brief_qa_runs_id_seq to service_role;

@@ -178,7 +178,7 @@ export default function BriefScreen() {
                       onPress={() => openSymbol(item.symbol)}
                       style={styles.tapeCell}
                     >
-                      <Text style={styles.tapeSymbol}>{item.symbol}</Text>
+                      <Text style={styles.tapeSymbol}>{item.symbol.trim().toUpperCase()}</Text>
                       <Text style={styles.tapePrice}>{item.price}</Text>
                       <Text style={[styles.tapePct, styles[pctTone(item.pct)]]}>
                         {formatTapePct(item.pct)}
@@ -241,21 +241,18 @@ export default function BriefScreen() {
             ) : null}
 
             {content.levels && Object.keys(content.levels).length ? (
-              <Section title="Levels for Today">
+              <Section title="Levels for today">
                 {orderedLevels(content.levels).map(([symbol, level]) => {
                   const ticker = symbol.trim().toUpperCase();
                   return (
                     <Card key={ticker} style={styles.levelCard}>
-                      <Text style={styles.levelSymbol}>{ticker}</Text>
+                      <View style={styles.levelHead}>
+                        <Text style={styles.levelSymbol}>{ticker}</Text>
+                        <Pressable onPress={() => openSymbol(ticker)} hitSlop={8}>
+                          <Text style={styles.link}>Chart</Text>
+                        </Pressable>
+                      </View>
                       <LevelLines level={level} />
-                      <Button
-                        title="See the chart"
-                        variant="outline"
-                        size="sm"
-                        onPress={() => openSymbol(ticker)}
-                        style={styles.levelButton}
-                        textStyle={styles.levelButtonText}
-                      />
                     </Card>
                   );
                 })}
@@ -342,6 +339,15 @@ function orderedLevels(levels: Record<string, LevelSet>): Array<[string, LevelSe
   });
 }
 
+function formatLevel(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === '—') return trimmed;
+  if (trimmed.startsWith('$')) return trimmed;
+  const amount = Number(trimmed.replace(/,/g, ''));
+  if (Number.isNaN(amount)) return trimmed;
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function LevelLines({ level }: { level: LevelSet }) {
   const supports = [level.support, level.support2].filter((value): value is string => Boolean(value));
   const resistances = [level.resistance, level.resistance2].filter((value): value is string => Boolean(value));
@@ -352,20 +358,21 @@ function LevelLines({ level }: { level: LevelSet }) {
           <Text style={styles.levelLabel}>Support</Text>
           {supports.map((value) => (
             <Text key={value} style={[styles.levelValue, styles.down]}>
-              {value}
+              {formatLevel(value)}
             </Text>
           ))}
         </View>
+        <View style={styles.levelDivider} />
         <View style={styles.levelCol}>
           <Text style={styles.levelLabel}>Resistance</Text>
           {resistances.map((value) => (
             <Text key={value} style={[styles.levelValue, styles.up]}>
-              {value}
+              {formatLevel(value)}
             </Text>
           ))}
         </View>
       </View>
-      {level.pivot ? <Text style={styles.muted}>Pivot {level.pivot}</Text> : null}
+      {level.pivot ? <Text style={styles.muted}>Pivot {formatLevel(level.pivot)}</Text> : null}
     </View>
   );
 }
@@ -558,28 +565,27 @@ const styles = StyleSheet.create({
   bullet: { gap: 4, paddingVertical: spacing.xs },
   blocks: { gap: spacing.sm },
   levelCard: { gap: spacing.sm },
+  levelHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   levelLines: { gap: spacing.xs },
   levelSymbol: {
     ...typography.headingSm,
     color: colors.neutral[900],
-    fontWeight: '800',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
+    fontWeight: '700',
   },
-  levelColumns: { flexDirection: 'row', gap: spacing.md },
+  levelColumns: { flexDirection: 'row', alignItems: 'flex-start' },
   levelCol: { flex: 1, gap: 2 },
+  levelDivider: { width: 1, alignSelf: 'stretch', backgroundColor: colors.neutral[100], marginHorizontal: spacing.md },
   levelLabel: {
     ...typography.labelSm,
     color: colors.neutral[500],
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
+    fontWeight: '600',
+    ...(Platform.OS === 'android' ? { includeFontPadding: false } : null),
   },
-  levelValue: { ...typography.bodyMd, fontWeight: '700' },
-  levelButton: { alignSelf: 'flex-start' },
-  levelButtonText: Platform.OS === 'web'
-    ? { fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' }
-    : {},
+  levelValue: {
+    ...typography.bodyMd,
+    fontWeight: '700',
+    ...(Platform.OS === 'android' ? { includeFontPadding: false } : null),
+  },
   guestCard: { gap: spacing.sm },
   input: {
     ...typography.bodyMd,

@@ -518,8 +518,17 @@ export async function resolveGatedDraft(args: ResolveArgs): Promise<GateResoluti
       }
     }
     result.issues.push(...notes);
-    const status = result.droppedFields.length ? 'fixed' : result.status;
-    logResolution(args, status, result, gaps, started);
+    const recheck = check(result.draft, args.facts);
+    const stillBlocked = recheck.issues.some((issue) => issue.severity === 'block')
+      || notes.some((issue) => issue.severity === 'block');
+    if (stillBlocked) {
+      const merged = { ...recheck, issues: [...recheck.issues, ...notes] };
+      logResolution(args, 'blocked', merged, gaps, started);
+      return { status: 'blocked', draft: result.draft, sendProse: false, gaps, result: merged };
+    }
+    const repaired = result.droppedFields.length > 0 || result.fixes.length > 0 || recheck.fixes.length > 0;
+    const status = repaired ? 'fixed' : 'pass';
+    logResolution(args, status, recheck, gaps, started);
     for (const [name, text] of Object.entries(result.draft.fields)) {
       result.draft.fields[name] = stripHeadlineTags(text);
     }

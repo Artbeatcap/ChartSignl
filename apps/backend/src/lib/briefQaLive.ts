@@ -58,6 +58,7 @@ export interface QaSummary {
   fixes: number;
   blocks: number;
   warns: number;
+  blockCodes?: string[];
 }
 
 export interface PreparedDaily {
@@ -352,7 +353,7 @@ async function runDaily(
   } catch (err) {
     if (!notify) {
       console.error(`[brief_qa] dry run left the draft unchanged: ${err instanceof Error ? err.message : String(err)}`);
-      return { content, gradedLines: [], qa: { status: 'skipped', fixes: 0, blocks: 0, warns: 0 } };
+      return { content, gradedLines: [], qa: { status: 'skipped', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } };
     }
     throw err;
   }
@@ -382,16 +383,18 @@ async function runDaily(
     if (resolved.sendProse) await saveLevelCalls(facts, resolved.draft);
   }
   const gradedLines = graded.levels.filter((level) => level.status !== 'open').map(priorCallLine);
+  const qa = summary(resolved.status, resolved.result);
+  const stamped = (body: DailyContent): DailyContent => ({ ...body, gate_block_codes: qa.blockCodes });
   if (!resolved.sendProse) {
     return {
-      content: stripDaily(content, verifiedHeadlines(resolved.draft)),
+      content: stamped(stripDaily(content, verifiedHeadlines(resolved.draft))),
       gradedLines,
-      qa: summary(resolved.status, resolved.result),
+      qa,
     };
   }
   const next = applyDailyDraft(content, resolved.draft);
   applyTape(next, facts);
-  return { content: next, gradedLines, qa: summary(resolved.status, resolved.result) };
+  return { content: stamped(next), gradedLines, qa };
 }
 
 async function runWeekly(
@@ -413,7 +416,7 @@ async function runWeekly(
   } catch (err) {
     if (!notify) {
       console.error(`[brief_qa] weekly dry run left the draft unchanged: ${err instanceof Error ? err.message : String(err)}`);
-      return { content, scorecard: null, qa: { status: 'skipped', fixes: 0, blocks: 0, warns: 0 } };
+      return { content, scorecard: null, qa: { status: 'skipped', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } };
     }
     throw err;
   }
@@ -466,7 +469,7 @@ async function crashedDaily(
   return {
     content: stripDaily(content, []),
     gradedLines: [],
-    qa: { status: 'crashed', fixes: 0, blocks: 0, warns: 0 },
+    qa: { status: 'crashed', fixes: 0, blocks: 0, warns: 0, blockCodes: [] },
   };
 }
 
@@ -478,7 +481,7 @@ async function crashedWeekly(content: WeeklyContent, notify: boolean, now: Date)
   return {
     content: stripWeekly(content),
     scorecard: null,
-    qa: { status: 'crashed', fixes: 0, blocks: 0, warns: 0 },
+    qa: { status: 'crashed', fixes: 0, blocks: 0, warns: 0, blockCodes: [] },
   };
 }
 
@@ -1152,12 +1155,16 @@ async function loadHolidayDates(): Promise<string[]> {
   }
 }
 
-function summary(status: string, result?: { fixes: unknown[]; issues: { severity: string }[] }): QaSummary {
+function summary(status: string, result?: { fixes: unknown[]; issues: { severity: string; code: string }[] }): QaSummary {
+  const blockCodes = [
+    ...new Set((result?.issues ?? []).filter((issue) => issue.severity === 'block').map((issue) => issue.code)),
+  ];
   return {
     status,
     fixes: result?.fixes.length ?? 0,
-    blocks: result?.issues.filter((issue) => issue.severity === 'block').length ?? 0,
+    blocks: blockCodes.length,
     warns: result?.issues.filter((issue) => issue.severity === 'warn').length ?? 0,
+    blockCodes,
   };
 }
 

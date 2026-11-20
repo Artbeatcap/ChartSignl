@@ -161,7 +161,7 @@ export function supabaseBriefDb(supabase: SupabaseClient): BriefInAppDb {
       const { data, error } = await supabase
         .from('daily_brief_published')
         .select('*')
-        .order('published_at', { ascending: false })
+        .order('as_of', { ascending: false })
         .limit(1)
         .maybeSingle();
       throwIf(error);

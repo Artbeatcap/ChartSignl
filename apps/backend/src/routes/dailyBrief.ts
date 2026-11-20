@@ -60,6 +60,7 @@ type SendHooks = {
   sendTest?: typeof sendTestEmail;
   loadWeekAhead?: () => Promise<{ rows: Awaited<ReturnType<typeof loadWeekAhead>>['rows'] }>;
   loadDrivers?: () => Promise<Array<{ ticker: string; changePct: number; weightPct?: number }>>;
+  now?: () => number;
 };
 
 let sendHooks: SendHooks | null = null;
@@ -162,10 +163,10 @@ internalDailyBriefRoute.post('/send', async (c) => {
   const testEmail = c.req.query('testEmail');
 
   const stored = await (sendHooks?.loadArtifact ?? getLatestArtifact)(supabaseAdmin);
-  const freshness = checkArtifactFreshness(stored);
+  const freshness = checkArtifactFreshness(stored, sendHooks?.now?.() ?? Date.now());
 
   if (!freshness.ok) {
-    await postDailyBriefAlert(`Send skipped: ${freshness.reason}`);
+    console.warn(`[daily-brief] Send skipped: ${freshness.reason}`);
     return c.json({ success: false, error: freshness.reason, skipped: true }, 409);
   }
 
@@ -218,11 +219,21 @@ internalDailyBriefRoute.post('/send', async (c) => {
     topStory: guarded.topStory,
     calendarBlocks: (guarded.calendar.length ? guarded.calendar : calendar).length ? 1 : 0,
   });
-  const renderStatus = factsFailed ? 'blocked' : classifyRun(renderCodes, guarded.repairs, renderCodes);
-  const outbound = renderStatus === 'blocked' ? toShortBrief(content) : content;
+  const draftBlocks = prepared.qa.blockCodes ?? [];
+  const renderStatus = factsFailed || draftBlocks.length
+    ? 'blocked'
+    : classifyRun(renderCodes, guarded.repairs, renderCodes);
+  let outbound = renderStatus === 'blocked' ? toShortBrief(content) : content;
+  if (outbound !== content) {
+    outbound = guardMorningSend({
+      content: outbound,
+      weekday: priorCloseWeekday(outbound.date_label),
+      drivers: factsFailed ? [] : drivers,
+    }).content;
+  }
   if (outbound !== content) {
     await postDailyBriefAlert(
-      `BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${renderCodes.join(', ')}`
+      `BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${[...draftBlocks, ...renderCodes].join(', ')}`
     );
   }
   const html =
@@ -236,7 +247,7 @@ internalDailyBriefRoute.post('/send', async (c) => {
           priorLevels: prepared.gradedLines,
           tapeCaption: guarded.tapeCaption,
         });
-  console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: guarded.status, repairs: guarded.repairs }));
+  console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: renderStatus, repairs: guarded.repairs, blockCodes: draftBlocks }));
   console.log(JSON.stringify({ event: 'render_qa', status: renderCodes.length ? 'blocked' : 'pass', repairs: [], codes: renderCodes }));
   await saveBriefRun({
     asOf: content.date_label,

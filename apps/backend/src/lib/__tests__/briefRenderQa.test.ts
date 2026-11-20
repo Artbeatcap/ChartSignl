@@ -273,10 +273,12 @@ await test('the send route itself repairs Friday before anything is mailed', asy
   process.env.CRON_SECRET = 'test-cron';
   const mailed: string[] = [];
   route.setDailyBriefSendHooksForTests({
+    now: () => Date.parse('2026-11-13T13:30:00.000Z'),
     loadArtifact: async () => ({
       id: 'art',
       date_label: 'Friday, November 13, 2026',
-      generated_at: new Date().toISOString(),
+      generated_at: '2026-11-13T13:15:00.000Z',
+      received_at: '2026-11-13T13:16:00.000Z',
       data_stale: false,
       artifact: {
         schema_version: 1,
@@ -306,9 +308,8 @@ await test('the send route itself repairs Friday before anything is mailed', asy
           signoff: '',
         },
       },
-      received_at: new Date().toISOString(),
     }),
-    prepare: async ({ content }) => ({ content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0 } }),
+    prepare: async ({ content }) => ({ content, gradedLines: [], qa: { status: 'pass', fixes: 0, blocks: 0, warns: 0, blockCodes: [] } }),
     loadWeekAhead: async () => ({ rows: [] }),
     loadDrivers: async () => [{ ticker: 'NVDA', changePct: -4.34, weightPct: 7.5 }],
     fetchRecipients: async () => [{ id: 'u', email: 'a@example.com', unsubscribe_token: '00000000-0000-4000-8000-000000000001' }],

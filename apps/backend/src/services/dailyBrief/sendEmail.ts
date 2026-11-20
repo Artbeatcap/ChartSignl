@@ -16,6 +16,8 @@ if (!apiKey) {
 sgMail.setApiKey(apiKey);
 
 const BATCH_SIZE = 50;
+const PROFILE_UNSUB_TOKEN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export async function fetchRecipients(
   supabase: SupabaseClient
@@ -26,11 +28,47 @@ export async function fetchRecipients(
     throw new Error(`Failed to fetch daily brief recipients: ${error.message}`);
   }
 
-  return (data ?? []) as DailyBriefRecipient[];
+  const fromProfiles = (data ?? []) as DailyBriefRecipient[];
+  const already = new Set(
+    fromProfiles.map((row) => row.email.trim().toLowerCase()).filter(Boolean)
+  );
+
+  const { data: newsletter, error: newsletterError } = await supabase
+    .from('newsletter_subscribers')
+    .select('id, email, user_id, unsubscribe_token, status')
+    .eq('status', 'subscribed');
+
+  if (newsletterError) {
+    throw new Error(
+      `Failed to fetch newsletter daily recipients: ${newsletterError.message}`
+    );
+  }
+
+  const extras: DailyBriefRecipient[] = [];
+  for (const row of newsletter ?? []) {
+    const email = String(row.email ?? '').trim();
+    if (!email) continue;
+    if (already.has(email.toLowerCase())) continue;
+    // App accounts without a confirmed email stay off the morning send.
+    // Landing-page rows have no user_id and already typed the address.
+    if (row.user_id) continue;
+    extras.push({
+      id: String(row.id),
+      email,
+      unsubscribe_token: String(row.unsubscribe_token),
+    });
+    already.add(email.toLowerCase());
+  }
+
+  return [...fromProfiles, ...extras];
 }
 
 function buildUnsubscribeUrl(token: string): string {
-  return `${getApiBaseUrl()}/api/daily-brief/unsubscribe?token=${encodeURIComponent(token)}`;
+  const encoded = encodeURIComponent(token);
+  if (PROFILE_UNSUB_TOKEN.test(token)) {
+    return `${getApiBaseUrl()}/api/daily-brief/unsubscribe?token=${encoded}`;
+  }
+  return `${getApiBaseUrl()}/api/newsletter/unsubscribe?token=${encoded}`;
 }
 
 export function renderForRecipient(
