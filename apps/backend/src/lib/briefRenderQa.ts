@@ -4,7 +4,7 @@
  */
 import type { DailyContent } from '../services/dailyBrief/types.js';
 import type { CalendarRow } from './weekAhead.js';
-import { NO_CATALYST, newsWindowStart, pickQualifiedReason, replaceForbidden, type ReasonArticle } from './briefReason.js';
+import { newsWindowStart, pickQualifiedReason, replaceForbidden, type ReasonArticle } from './briefReason.js';
 
 export const INDEX_WEIGHTS: Record<string, number> = {
   NVDA: 7.5,
@@ -121,7 +121,7 @@ export function openingHasTopStory(opening: string, story: TopStory): boolean {
   const pct = Math.abs(story.pct).toFixed(2);
   const hasPct = head.includes(pct) || head.includes(String(Math.abs(story.pct)));
   if (!story.catalystTitle) {
-    return named && hasPct && head.includes(NO_CATALYST);
+    return named && hasPct;
   }
   const event = story.eventWord ? new RegExp(story.eventWord.slice(0, 6), 'i') : null;
   const hasEvent = event ? event.test(head) || head.includes(story.catalystTitle) : head.includes(story.catalystTitle);
@@ -134,7 +134,7 @@ export function repairOpening(opening: string, story: TopStory, weekday: string)
   const pct = `${Math.abs(story.pct).toFixed(2)}%`;
   const lead = story.catalystTitle
     ? `$${story.ticker} ${verb} ${pct} ${weekday} — Headline: ${story.catalystTitle}`
-    : `$${story.ticker} ${verb} ${pct} ${weekday}. ${NO_CATALYST}`;
+    : `$${story.ticker} ${verb} ${pct} ${weekday}.`;
   const rest = sentences(opening).filter((sentence) => !/carrying the index/i.test(sentence));
   return { text: `${lead} ${rest.join(' ')}`.trim(), repaired: true };
 }

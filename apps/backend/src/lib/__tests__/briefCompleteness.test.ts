@@ -157,7 +157,7 @@ await test('a complete fixture renders the preheader, linked tickers, and the Fr
   assert.ok(html.includes('https://www.chartsignl.com/analyze?ticker=NVDA'));
   assert.ok(html.includes('width="50%"'));
   const order = [
-    'Opening bias',
+    'This morning',
     'Session Setup',
     'Sector Scorecard',
     'Movers',

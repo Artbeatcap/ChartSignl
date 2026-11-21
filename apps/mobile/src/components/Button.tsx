@@ -89,9 +89,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.secondary[500],
   },
   outline: {
-    backgroundColor: 'transparent',
-    borderWidth: 2,
-    borderColor: colors.primary[500],
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.primary[600],
+    elevation: 0,
+    shadowOpacity: 0,
   },
   ghost: {
     backgroundColor: 'transparent',

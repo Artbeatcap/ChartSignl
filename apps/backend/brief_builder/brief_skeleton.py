@@ -26,6 +26,15 @@ NO_CATALYST = "No confirmed catalyst in our feed."
 TOP10 = ("NVDA", "AAPL", "MSFT", "AMZN", "META", "AVGO", "GOOGL", "TSLA", "BRK.B", "JPM")
 
 
+def _market_backdrop(index_rows: List[Dict[str, Any]], ticker: str, pct: float, weekday: str) -> str:
+    """When a stock has no headline, say how it sat against the index. Do not announce a missing story."""
+    spy = next((row for row in index_rows if row.get("symbol") == "SPY" and row.get("pct") is not None), None)
+    if not spy or ticker == "SPY" or not spy["pct"]:
+        return ""
+    relation = "with the market" if (pct < 0) == (spy["pct"] < 0) else "against the market"
+    return f" It moved {relation}: $SPY {_verb(spy['pct'])} {_abs_pct(spy['pct'])}% {weekday}."
+
+
 def _calendar_when(raw: str, as_of: str) -> str:
     """Never print an ISO date. The same calendar day is today."""
     text = (raw or "").strip()
@@ -346,7 +355,7 @@ def build_skeleton(ctx: Dict[str, Any]) -> Dict[str, Any]:
             line += f" Headline: {headline}"
             fact_values[f"{ticker}.catalyst"] = headline
         else:
-            line += f" {NO_CATALYST}"
+            line += _market_backdrop(index_rows, ticker, pct, weekday)
         fact_values[f"{ticker}.prior_pct"] = f"{pct:+.2f}%"
         cards.append({
             "ticker": ticker,

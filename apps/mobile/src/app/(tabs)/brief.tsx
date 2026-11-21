@@ -162,7 +162,7 @@ export default function BriefScreen() {
 
             {bias.length ? (
               <Card style={styles.biasCard}>
-                <Text style={styles.kickerAccent}>Opening bias</Text>
+                <Text style={styles.kickerAccent}>This morning</Text>
                 <RichBlocks blocks={bias} />
               </Card>
             ) : null}
@@ -214,7 +214,9 @@ export default function BriefScreen() {
             {content.movers?.length ? (
               <Section title="Movers">
                 {content.movers.map((mover) => {
-                  const why = htmlToBlocks(mover.why);
+                  const why = htmlToBlocks(
+                    (mover.why || '').replace(/No confirmed catalyst in our feed\.?/gi, '').trim()
+                  );
                   const flowDriven = why.length === 0 || mover.why?.trim() === 'No headline — flow-driven';
                   return (
                     <View key={mover.ticker} style={styles.mover}>
@@ -246,13 +248,15 @@ export default function BriefScreen() {
                   const ticker = symbol.trim().toUpperCase();
                   return (
                     <Card key={ticker} style={styles.levelCard}>
-                      <View style={styles.levelHead}>
-                        <Text style={styles.levelSymbol}>{ticker}</Text>
-                        <Pressable onPress={() => openSymbol(ticker)} hitSlop={8}>
-                          <Text style={styles.link}>Chart</Text>
-                        </Pressable>
-                      </View>
+                      <Text style={styles.levelSymbol}>{ticker}</Text>
                       <LevelLines level={level} />
+                      <Pressable
+                        onPress={() => openSymbol(ticker)}
+                        style={styles.chartButton}
+                        android_ripple={{ color: colors.primary[100] }}
+                      >
+                        <Text style={styles.chartButtonText}>See the chart</Text>
+                      </Pressable>
                     </Card>
                   );
                 })}
@@ -260,15 +264,18 @@ export default function BriefScreen() {
             ) : null}
 
             {watch.length || content.catalyst_bullets?.length ? (
-              <Section title="Today's Watch">
-                {watch.length ? <RichBlocks blocks={watch} /> : null}
-                {content.catalyst_bullets?.map((bullet, index) => (
-                  <View key={`${bullet.date}-${index}`} style={styles.bullet}>
-                    <Text style={styles.symbol}>{bullet.date}</Text>
-                    <Text style={styles.body}>{bullet.event}</Text>
-                    {bullet.why ? <Text style={styles.muted}>{bullet.why}</Text> : null}
-                  </View>
-                ))}
+              <Section title="Today's watch">
+                {content.catalyst_bullets?.length ? (
+                  content.catalyst_bullets.map((bullet, index) => (
+                    <View key={`${bullet.event}-${index}`} style={styles.bullet}>
+                      <Text style={styles.symbol}>{formatBriefDate(bullet.date, query.data?.asOf)}</Text>
+                      <Text style={styles.body}>{bullet.event}</Text>
+                      {bullet.why ? <Text style={styles.muted}>{bullet.why}</Text> : null}
+                    </View>
+                  ))
+                ) : (
+                  <RichBlocks blocks={watch} />
+                )}
               </Section>
             ) : null}
 
@@ -336,6 +343,22 @@ function orderedLevels(levels: Record<string, LevelSet>): Array<[string, LevelSe
       return index === -1 ? LEVEL_ORDER.length : index;
     };
     return rank(a) - rank(b);
+  });
+}
+
+function formatBriefDate(raw: string, asOf?: string): string {
+  const text = (raw || '').trim();
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!iso) return text;
+  const day = `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const parsed = new Date(`${day}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return text;
+  if (asOf && day === asOf) return 'Today';
+  return parsed.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
   });
 }
 
@@ -564,9 +587,8 @@ const styles = StyleSheet.create({
   link: { ...typography.bodySm, color: colors.primary[700], fontWeight: '600' },
   bullet: { gap: 4, paddingVertical: spacing.xs },
   blocks: { gap: spacing.sm },
-  levelCard: { gap: spacing.sm },
-  levelHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  levelLines: { gap: spacing.xs },
+  levelCard: { gap: spacing.sm, alignItems: 'flex-start' },
+  levelLines: { gap: spacing.xs, alignSelf: 'stretch' },
   levelSymbol: {
     ...typography.headingSm,
     color: colors.neutral[900],
@@ -584,6 +606,22 @@ const styles = StyleSheet.create({
   levelValue: {
     ...typography.bodyMd,
     fontWeight: '700',
+    ...(Platform.OS === 'android' ? { includeFontPadding: false } : null),
+  },
+  chartButton: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.primary[50],
+    borderWidth: 1,
+    borderColor: colors.primary[600],
+    borderRadius: borderRadius.md,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    elevation: 0,
+  },
+  chartButtonText: {
+    ...typography.labelMd,
+    color: colors.primary[700],
+    fontWeight: '600',
     ...(Platform.OS === 'android' ? { includeFontPadding: false } : null),
   },
   guestCard: { gap: spacing.sm },

@@ -157,7 +157,7 @@ function renderMovers(content: DailyContent, _brand: DailyBrand): string {
   const cards = visible
     .map((m) => {
       const pctColor = m.dir === 'down' ? '#EF4444' : '#10B981';
-      const whyText = replaceForbidden(m.why || '') || NO_CATALYST;
+      const whyText = replaceForbidden(m.why || '').replace(/No confirmed catalyst in our feed\.?/gi, '').trim();
       const flowDriven = whyText === NO_CATALYST;
       const whyColor = flowDriven ? '#9aa6b5' : '#4a586b';
       const name = m.companyName
@@ -444,7 +444,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f0fdfa;border-left:4px solid ${brand.accent};border-radius:10px;">
               <tr>
                 <td style="padding:18px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                  <div class="kicker" style="color:${brand.accent};margin-bottom:8px;">Opening bias</div>
+                  <div class="kicker" style="color:${brand.accent};margin-bottom:8px;">This morning</div>
                   <div style="font-size:16px;line-height:1.55;color:#1a2230;font-weight:500;">${escapeHtml(content.sections.opening_bias)}</div>
                 </td>
               </tr>

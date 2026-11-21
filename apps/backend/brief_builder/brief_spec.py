@@ -7,7 +7,7 @@ from typing import Any, Dict
 # min/max are sentence counts. A section is full only when the model wrote it
 # inside this range and every sentence passed.
 TARGETS: Dict[str, Dict[str, Any]] = {
-    "opening": {"min": 3, "max": 4, "label": "Opening bias"},
+    "opening": {"min": 3, "max": 4, "label": "This morning"},
     "setup": {"min": 5, "max": 7, "label": "Session setup", "paragraphs": 2},
     "mover": {"min": 1, "max": 2, "label": "Mover card"},
     "levels": {"min": 2, "max": 2, "label": "The line that matters"},

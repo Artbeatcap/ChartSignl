@@ -25,8 +25,6 @@ import {
 } from '../briefRenderQa.js';
 import { articlesInWindow, newsWindowStart, pickQualifiedReason } from '../briefReason.js';
 import { renderDailyBriefEmail } from '../../services/dailyBrief/renderEmail.js';
-import { NO_CATALYST } from '../briefReason.js';
-
 let passed = 0;
 async function test(name: string, fn: () => void | Promise<void>) {
   try {
@@ -117,7 +115,7 @@ await test('a 3.5% drop with no catalyst states that the feed has none', () => {
   assert.ok(picked.story);
   const story = picked.story;
   const repaired = repairOpening('The tape was quiet.', story, 'Thursday');
-  assert.ok(repaired.text.includes(NO_CATALYST));
+  assert.equal(repaired.text.includes('No confirmed catalyst'), false);
   assert.match(repaired.text, /\$NVDA/);
 });
 

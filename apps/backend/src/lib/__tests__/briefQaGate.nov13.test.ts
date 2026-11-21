@@ -50,7 +50,7 @@ await test('an NVDA card that quotes NBIS is blocked and rewritten', () => {
   assert.equal(repaired.why.includes('$NBIS'), false);
   assert.equal(repaired.why.includes('16.84'), false);
   assert.ok(repaired.why.includes('NVDA'));
-  assert.ok(repaired.why.includes(NO_CATALYST));
+  assert.equal(repaired.why.includes('No confirmed catalyst'), false);
 });
 
 await test('claims that no news exists are rejected', () => {

@@ -108,9 +108,8 @@ export function repairCard(card: CardCheck): { why: string; blocked: boolean; co
     .map((match) => match[1])
     .filter((ticker) => ticker !== card.ticker.toUpperCase());
   if (!others.length) return { why: replaceForbidden(card.why), blocked: false };
-  const reason = replaceForbidden(card.why).includes(NO_CATALYST) ? NO_CATALYST : NO_CATALYST;
   return {
-    why: `${card.ticker.toUpperCase()} ${card.pct}. ${reason}`,
+    why: `${card.ticker.toUpperCase()} ${card.pct}.`,
     blocked: true,
     code: 'card_ticker_mismatch',
   };
