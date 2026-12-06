@@ -64,7 +64,7 @@ android {
         applicationId 'com.optionsplungellc.chartsignl'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 52
+        versionCode 59
         versionName "1.1.5"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
@@ -162,9 +162,15 @@ android {
     }
 }
 
+configurations.all {
+    resolutionStrategy {
+        force "com.android.billingclient:billing:8.0.0"
+    }
+}
+
 dependencies {
-    // Force Play Billing Library 6+ (required by Google Play; RevenueCat uses it transitively)
-    implementation("com.android.billingclient:billing:6.1.0")
+    // RevenueCat purchases-android 9 requires Play Billing 8
+    implementation("com.android.billingclient:billing:8.0.0")
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 
