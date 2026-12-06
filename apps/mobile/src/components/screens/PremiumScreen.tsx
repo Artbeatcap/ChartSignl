@@ -199,33 +199,37 @@ export default function PremiumScreen() {
       const offeringsData = await subscriptionService.getOfferings();
       
       if (offeringsData?.current != null) {
-        setOfferings(offeringsData.current);
+        setOfferings(offeringsData.current as unknown as PurchasesOffering);
         const monthlyPackage = offeringsData.current.availablePackages.find(
           (pkg) => pkg.identifier === '$rc_monthly' || pkg.packageType === 'MONTHLY'
         ) || offeringsData.current.availablePackages[0];
         
         if (monthlyPackage) {
-          setSelectedPackage(monthlyPackage);
+          setSelectedPackage(monthlyPackage as unknown as PurchasesPackage);
         }
       } else if (!isPremium) {
         Alert.alert(
           'No Plans Available',
-          'Subscription plans are not available at the moment. Please try again later.',
+          'The App Store or Google Play did not return a subscription for this install. Install the app from the store, then try again.',
           [
             { text: 'Retry', onPress: loadOfferings },
-            { text: 'Cancel', style: 'cancel', onPress: () => router.back() },
+            { text: 'OK', style: 'cancel' },
           ]
         );
       }
     } catch (error) {
       console.error('Error loading offerings:', error);
       if (!isPremium && Platform.OS !== 'web') {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Failed to load subscription plans. Please check your connection and try again.';
         Alert.alert(
           'Error',
-          'Failed to load subscription plans. Please check your connection and try again.',
+          message,
           [
             { text: 'Retry', onPress: loadOfferings },
-            { text: 'Cancel', style: 'cancel', onPress: () => router.back() },
+            { text: 'OK', style: 'cancel' },
           ]
         );
       }

@@ -823,7 +823,9 @@ export default function AnalyzeScreen() {
         </View>
         )}
 
-        {/* Unified AI Analysis CTA */}
+        {/* Atlas stays the analysis action. A guest who has used their free run
+            gets one signup prompt: the card below, not a second button here. */}
+        {!(isGuest && analyzeLocked) && (
         <View style={styles.aiSection}>
           <View style={styles.ctaWrap}>
             <Button
@@ -831,9 +833,7 @@ export default function AnalyzeScreen() {
                 isAnalyzing
                   ? 'Atlas is analyzing…'
                   : analyzeLocked
-                  ? isGuest
-                    ? 'Create a free account'
-                    : '🔒 Upgrade for More'
+                  ? '🔒 Upgrade for More'
                   : `✨ Ask Atlas · ${selectedSymbol}`
               }
               onPress={handleAnalyze}
@@ -853,15 +853,13 @@ export default function AnalyzeScreen() {
           {errorMessage && (
             <View style={styles.errorBanner}>
               <Text style={styles.errorText}>⚠️ {errorMessage}</Text>
-              {(errorMessage.toLowerCase().includes('limit') ||
-                errorMessage.toLowerCase().includes('upgrade') ||
-                errorMessage.toLowerCase().includes('free tier') ||
-                errorMessage.toLowerCase().includes('free analysis')) && (
+              {!isGuest &&
+                (errorMessage.toLowerCase().includes('limit') ||
+                  errorMessage.toLowerCase().includes('upgrade') ||
+                  errorMessage.toLowerCase().includes('free tier')) && (
                 <Button
-                  title={isGuest ? 'Create a free account' : 'Upgrade for More'}
-                  onPress={() =>
-                    router.push(isGuest ? '/(onboarding)/account' : '/premium')
-                  }
+                  title="Upgrade for More"
+                  onPress={() => router.push('/premium')}
                   variant="primary"
                   size="sm"
                   fullWidth
@@ -872,9 +870,7 @@ export default function AnalyzeScreen() {
           )}
           <Text style={[styles.aiHint, analyzeLocked && styles.aiHintWarning]}>
             {isGuest
-              ? analyzeLocked
-                ? "You've used your free analysis. Create an account for 3 Atlas runs per week."
-                : 'No account needed. One analysis on any ticker.'
+              ? 'No account needed. One analysis on any ticker.'
               : !usage?.isPro && usage
               ? analyzeLocked
                 ? `🔓 You've used all ${weeklyAtlasLimit} free Atlas runs this week. Tap to upgrade!`
@@ -882,6 +878,7 @@ export default function AnalyzeScreen() {
               : 'Atlas forecast + key levels — in one tap'}
           </Text>
         </View>
+        )}
 
         {prediction && <PredictionSummary prediction={prediction} />}
 
@@ -1098,6 +1095,7 @@ export default function AnalyzeScreen() {
 
         {isGuest && (aiAnalysis || analyzeLocked) && (
           <GuestConversionCard
+            usedFreeRun={analyzeLocked}
             onSignup={() => router.push('/(onboarding)/account')}
           />
         )}
@@ -1145,10 +1143,18 @@ export default function AnalyzeScreen() {
 }
 
 // Guest conversion after a free Atlas run
-function GuestConversionCard({ onSignup }: { onSignup: () => void }) {
+function GuestConversionCard({
+  onSignup,
+  usedFreeRun,
+}: {
+  onSignup: () => void;
+  usedFreeRun: boolean;
+}) {
   return (
     <Card style={styles.guestCard}>
-      <Text style={styles.guestTitle}>Keep using Atlas</Text>
+      <Text style={styles.guestTitle}>
+        {usedFreeRun ? "You've used your free analysis" : 'Keep using Atlas'}
+      </Text>
       <Text style={styles.guestBody}>
         Create a free account for 3 analyses per week, then download the app for
         the full ChartSignl experience.

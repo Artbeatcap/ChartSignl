@@ -1,6 +1,13 @@
 import { Platform } from 'react-native';
+import Constants from 'expo-constants';
 import { supabase } from '../lib/supabase';
 import * as api from '../lib/api';
+
+/** Store product ids configured on the RevenueCat "default" offering. */
+const STORE_PRODUCT_IDS: Partial<Record<typeof Platform.OS, string>> = {
+  ios: 'chartsignl_premium_monthly1',
+  android: 'chartsignl_premium_monthly',
+};
 
 // Lazy load RevenueCat only when needed (mobile platforms only)
 // This prevents web from trying to load the module at all
@@ -29,20 +36,12 @@ function getPurchases(): any {
     purchasesLoadAttempted = true;
     const module = require('react-native-purchases').default;
 
-    // Verify the native bridge is actually available
-    // (JS module loads fine but native module can be null in dev builds)
+    // Do not call setLogLevel here. It runs before configure(), and a throw
+    // (missing native bridge, or the SDK rejecting the call) used to disable
+    // RevenueCat for the rest of the session so offerings always came back empty.
     if (!module || typeof module.configure !== 'function') {
       console.warn('RevenueCat native module not available (dev build?)');
-      return null;
-    }
-
-    // Test if the native bridge is actually connected
-    // by checking a property that requires native access
-    try {
-      // This will throw if native module is null
-      module.setLogLevel && module.setLogLevel(module.LOG_LEVEL?.DEBUG);
-    } catch (e) {
-      console.warn('RevenueCat native bridge not connected (dev build?) - skipping');
+      purchasesLoadAttempted = false;
       return null;
     }
 
@@ -50,8 +49,49 @@ function getPurchases(): any {
     return Purchases;
   } catch (error) {
     console.warn('RevenueCat not available:', error);
+    purchasesLoadAttempted = false;
     return null;
   }
+}
+
+function resolveRevenueCatApiKey(): string | undefined {
+  const extra = (Constants.expoConfig?.extra ?? {}) as {
+    revenueCatIosKey?: string;
+    revenueCatAndroidKey?: string;
+  };
+
+  if (Platform.OS === 'ios') {
+    return (
+      process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY ||
+      process.env.REVENUECAT_IOS_KEY ||
+      extra.revenueCatIosKey ||
+      undefined
+    );
+  }
+
+  if (Platform.OS === 'android') {
+    return (
+      process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY ||
+      process.env.REVENUECAT_ANDROID_KEY ||
+      extra.revenueCatAndroidKey ||
+      undefined
+    );
+  }
+
+  return undefined;
+}
+
+function offeringWithPackages(offerings: SubscriptionOfferings | null | undefined) {
+  if (!offerings) return null;
+  if (offerings.current?.availablePackages?.length) {
+    return offerings.current;
+  }
+  const all = (offerings as { all?: Record<string, SubscriptionOfferings['current']> }).all;
+  if (!all) return offerings.current;
+  return (
+    Object.values(all).find((offering) => offering?.availablePackages?.length) ??
+    offerings.current
+  );
 }
 
 export interface SubscriptionStatus {
@@ -68,6 +108,7 @@ export interface SubscriptionOfferings {
     availablePackages: Array<{
       identifier: string;
       packageType: string;
+      storeProductFallback?: boolean;
       product: {
         identifier: string;
         description: string;
@@ -75,6 +116,8 @@ export interface SubscriptionOfferings {
         price: number;
         priceString: string;
         currencyCode: string;
+        defaultOption?: { id?: string };
+        subscriptionOptions?: Array<{ id?: string }>;
       };
     }>;
   } | null;
@@ -82,6 +125,7 @@ export interface SubscriptionOfferings {
 
 class SubscriptionService {
   private isInitialized = false;
+  private configurePromise: Promise<void> | null = null;
 
   /**
    * Initialize the subscription service
@@ -100,39 +144,41 @@ class SubscriptionService {
       return;
     }
 
-    // Mobile: Try to load RevenueCat (but don't fail if not available)
+    if (!this.configurePromise) {
+      this.configurePromise = this.configurePurchases().catch((error) => {
+        this.configurePromise = null;
+        throw error;
+      });
+    }
+
+    await this.configurePromise;
+  }
+
+  private async configurePurchases(): Promise<void> {
     const PurchasesModule = getPurchases();
     if (!PurchasesModule) {
-      console.warn('RevenueCat not available on this platform - mobile subscriptions coming soon');
-      this.isInitialized = true;
-      return;
+      throw new Error('In-app purchases are not available in this build.');
+    }
+
+    const apiKey = resolveRevenueCatApiKey();
+    if (!apiKey) {
+      throw new Error(
+        `RevenueCat ${Platform.OS} API key is missing. Subscription plans cannot load.`
+      );
     }
 
     try {
-      if (Platform.OS === 'ios') {
-        const iosKey = process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY || process.env.REVENUECAT_IOS_KEY;
-        if (iosKey) {
-          await PurchasesModule.configure({ apiKey: iosKey });
-          console.log('RevenueCat initialized for iOS');
-        } else {
-          console.error('❌ REVENUECAT IOS KEY IS MISSING - subscriptions will not work!');
-          console.error('Checked: EXPO_PUBLIC_REVENUECAT_IOS_KEY and REVENUECAT_IOS_KEY');
-        }
-      } else if (Platform.OS === 'android') {
-        const androidKey = process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY || process.env.REVENUECAT_ANDROID_KEY;
-        if (androidKey) {
-          await PurchasesModule.configure({ apiKey: androidKey });
-          console.log('RevenueCat initialized for Android');
-        } else {
-          console.error('❌ REVENUECAT ANDROID KEY IS MISSING - subscriptions will not work!');
-          console.error('Checked: EXPO_PUBLIC_REVENUECAT_ANDROID_KEY and REVENUECAT_ANDROID_KEY');
-        }
+      if (typeof PurchasesModule.isConfigured === 'function' && (await PurchasesModule.isConfigured())) {
+        this.isInitialized = true;
+        return;
       }
-      this.isInitialized = true;
-    } catch (error) {
-      console.error('Error initializing RevenueCat:', error);
-      this.isInitialized = true; // Mark as initialized to prevent retry loops
+    } catch {
+      // Not configured yet — continue into configure().
     }
+
+    PurchasesModule.configure({ apiKey });
+    this.isInitialized = true;
+    console.log(`RevenueCat initialized for ${Platform.OS}`);
   }
 
   /**
@@ -323,16 +369,91 @@ class SubscriptionService {
       return null; // Web uses Stripe checkout, not offerings
     }
 
+    await this.initialize();
     const PurchasesModule = getPurchases();
     if (!PurchasesModule) {
+      throw new Error('In-app purchases are not available in this build.');
+    }
+
+    let offerings: SubscriptionOfferings | null = null;
+    let offeringsError: unknown = null;
+    try {
+      offerings = await PurchasesModule.getOfferings();
+    } catch (error) {
+      offeringsError = error;
+      console.error('Error getting offerings:', error);
+    }
+
+    const current = offeringWithPackages(offerings);
+    if (current?.availablePackages?.length) {
+      return { ...(offerings ?? {}), current };
+    }
+
+    // Offerings come back with current=null when Play/App Store doesn't attach
+    // the package product. Ask the store for the product directly before giving up.
+    const product = await this.fetchStoreProduct(PurchasesModule);
+    if (product) {
+      // No client-error or log route exists, so this stays a device log.
+      console.error('RevenueCat offering missing; buying the store product directly', {
+        event: 'rc_offering_missing',
+        platform: Platform.OS,
+        appVersion: Constants.expoConfig?.version ?? Constants.nativeAppVersion ?? null,
+      });
+      return {
+        current: {
+          availablePackages: [
+            {
+              identifier: '$rc_monthly',
+              packageType: 'MONTHLY',
+              storeProductFallback: true,
+              product,
+            },
+          ],
+        },
+      };
+    }
+
+    console.error('No purchasable subscription packages or store products', {
+      productId: STORE_PRODUCT_IDS[Platform.OS],
+      offeringIds: offerings
+        ? Object.keys((offerings as { all?: object }).all ?? {})
+        : [],
+      currentPackages: offerings?.current?.availablePackages?.length ?? 0,
+    });
+    if (offeringsError) {
+      throw offeringsError;
+    }
+    return offerings;
+  }
+
+  private async purchaseStoreProduct(PurchasesModule: any, product: any) {
+    const option =
+      product?.defaultOption ||
+      product?.subscriptionOptions?.find((item: { id?: string }) => item.id === 'monthly') ||
+      product?.subscriptionOptions?.[0];
+
+    if (
+      Platform.OS === 'android' &&
+      option &&
+      typeof PurchasesModule.purchaseSubscriptionOption === 'function'
+    ) {
+      return PurchasesModule.purchaseSubscriptionOption(option);
+    }
+
+    return PurchasesModule.purchaseStoreProduct(product);
+  }
+
+  private async fetchStoreProduct(PurchasesModule: any): Promise<any | null> {
+    const productId = STORE_PRODUCT_IDS[Platform.OS];
+    if (!productId || typeof PurchasesModule.getProducts !== 'function') {
       return null;
     }
 
     try {
-      const offerings = await PurchasesModule.getOfferings();
-      return offerings;
+      const products = await PurchasesModule.getProducts([productId]);
+      return Array.isArray(products) && products.length > 0 ? products[0] : null;
     } catch (error) {
-      console.error('Error getting offerings:', error);
+      console.error('Error fetching store product:', error);
       return null;
     }
   }
@@ -375,7 +496,9 @@ class SubscriptionService {
         await PurchasesModule.logIn(userId);
       }
 
-      const purchaseResult = await PurchasesModule.purchasePackage(packageToPurchase);
+      const purchaseResult = packageToPurchase.storeProductFallback
+        ? await this.purchaseStoreProduct(PurchasesModule, packageToPurchase.product)
+        : await PurchasesModule.purchasePackage(packageToPurchase);
       const hasPremium = typeof purchaseResult.customerInfo.entitlements.active['premium'] !== 'undefined';
       
       if (hasPremium) {
