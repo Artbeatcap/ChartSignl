@@ -2,7 +2,7 @@
  * withBuildGradleCustomizations
  *
  * Adds to android/app/build.gradle:
- * - Play Billing Library 6+ dependency (required by Google Play; RevenueCat uses it transitively)
+ * - Play Billing Library 8 dependency (required by RevenueCat purchases-android 9)
  * - resConfigs "en" to filter out unnecessary locale resources
  */
 const { withAppBuildGradle } = require("expo/config-plugins");
@@ -20,13 +20,31 @@ function withBuildGradleCustomizations(config) {
       );
     }
 
-    // --- Add Play Billing Library dependency ---
-    if (!buildGradle.includes("com.android.billingclient:billing")) {
+    // RevenueCat purchases-android 9 requires Play Billing 8.
+    // An older direct dependency can win resolution and make offerings come back empty.
+    if (buildGradle.includes("com.android.billingclient:billing")) {
+      buildGradle = buildGradle.replace(
+        /com\.android\.billingclient:billing:[0-9.]+/g,
+        "com.android.billingclient:billing:8.0.0"
+      );
+    } else {
       buildGradle = buildGradle.replace(
         /dependencies\s*\{/,
         `dependencies {
-    // Force Play Billing Library 6+ (required by Google Play; RevenueCat uses it transitively)
-    implementation("com.android.billingclient:billing:6.1.0")`
+    implementation("com.android.billingclient:billing:8.0.0")`
+      );
+    }
+
+    if (!buildGradle.includes('force "com.android.billingclient:billing:8.0.0"')) {
+      buildGradle = buildGradle.replace(
+        /dependencies\s*\{/,
+        `configurations.all {
+    resolutionStrategy {
+        force "com.android.billingclient:billing:8.0.0"
+    }
+}
+
+dependencies {`
       );
     }
 
