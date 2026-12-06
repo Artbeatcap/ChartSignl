@@ -524,16 +524,19 @@ await test('/send dryRun and testEmail publish nothing, and the real send does n
   let testsSent = 0;
   const previousFlag = process.env.BRIEF_PUSH_ENABLED;
   const previousSecret = process.env.CRON_SECRET;
+  const clock = Date.parse('2026-11-12T14:00:00.000Z');
+  const storedAt = '2026-11-12T13:00:00.000Z';
   process.env.CRON_SECRET = 'test-cron';
   process.env.BRIEF_PUSH_ENABLED = 'true';
   route.setDailyBriefSendHooksForTests({
+    now: () => clock,
     loadArtifact: async () => ({
       id: 'art',
       date_label: brief.date_label,
-      generated_at: new Date().toISOString(),
+      generated_at: storedAt,
       data_stale: false,
       artifact: brief,
-      received_at: new Date().toISOString(),
+      received_at: storedAt,
     }),
     prepare: async () => ({
       content: brief,
