@@ -1,0 +1,322 @@
+{
+  "id": "MornBriefPush001",
+  "name": "Morning Brief Push",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "1,6,11,16,21,26,31,36,41,46,51,56 9 * * 1-5"
+            },
+            {
+              "field": "cronExpression",
+              "expression": "1 10 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "morning-push-schedule",
+      "name": "Push 09:01-10:01",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Weekdays, America/New_York. Every 5 minutes from 09:01 through 10:01. skipped no_brief stays quiet."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.chartsignl.com/api/internal/daily-brief/push",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "morning-push-http",
+      "name": "POST /push",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        0
+      ],
+      "notes": "Header Auth credential ChartSignl Cron Secret. Never Error stays on.",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "Lu19Zq12hADqCQO0",
+          "name": "ChartSignl Cron Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const quiet = ['too_young', 'already_sent', 'disabled', 'no_brief'];\nconst item = $json;\nlet alert = item.success !== true;\nif (typeof item.skipped === 'string' && !quiet.includes(item.skipped)) alert = true;\nif (item.accounted === false) alert = true;\nif (typeof item.reason === 'string' && item.reason !== 'sent' && !quiet.includes(item.reason)) alert = true;\nreturn { json: { ...item, alert } };"
+      },
+      "id": "morning-push-decide",
+      "name": "Should Slack after push",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        0
+      ],
+      "notes": "Quiet for too_young, already_sent, disabled, and no_brief. Slack on any other skip or a failed success flag."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "morning-push-if-alert",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "morning-push-if",
+      "name": "Alert on push",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "6 10 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "morning-check-schedule",
+      "name": "Check 10:06",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ],
+      "notes": "Weekdays, 10:06 America/New_York. This is the alert for a missing brief."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.chartsignl.com/api/internal/daily-brief/push-check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "morning-check-http",
+      "name": "POST /push-check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        220
+      ],
+      "notes": "Header Auth credential ChartSignl Cron Secret. Never Error stays on.",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "Lu19Zq12hADqCQO0",
+          "name": "ChartSignl Cron Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const quiet = ['too_young', 'already_sent', 'disabled'];\nconst item = $json;\nlet alert = item.success !== true;\nif (typeof item.skipped === 'string' && !quiet.includes(item.skipped)) alert = true;\nif (item.accounted === false) alert = true;\nif (typeof item.reason === 'string' && item.reason !== 'sent' && !quiet.includes(item.reason)) alert = true;\nreturn { json: { ...item, alert } };"
+      },
+      "id": "morning-check-decide",
+      "name": "Should Slack after check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "morning-check-if-alert",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "morning-check-if",
+      "name": "Alert on check",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#chartsignl",
+        "text": "=Morning brief push needs a look: {{ JSON.stringify($json) }}"
+      },
+      "id": "morning-push-slack",
+      "name": "Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        80
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "NCRTz9O0zD0V49zF",
+          "name": "Slack account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Push 09:01-10:01": {
+      "main": [
+        [
+          {
+            "node": "POST /push",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /push": {
+      "main": [
+        [
+          {
+            "node": "Should Slack after push",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Slack after push": {
+      "main": [
+        [
+          {
+            "node": "Alert on push",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert on push": {
+      "main": [
+        [
+          {
+            "node": "Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Check 10:06": {
+      "main": [
+        [
+          {
+            "node": "POST /push-check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /push-check": {
+      "main": [
+        [
+          {
+            "node": "Should Slack after check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Slack after check": {
+      "main": [
+        [
+          {
+            "node": "Alert on check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert on check": {
+      "main": [
+        [
+          {
+            "node": "Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/New_York"
+  },
+  "active": false
+}
