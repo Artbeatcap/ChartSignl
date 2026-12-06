@@ -16,4 +16,4 @@ secrets/
 
 # Firebase client config at the project root stays local.
 # android/app/google-services.json is tracked so a requireCommit build can compile.
-google-services.json
+/google-services.json

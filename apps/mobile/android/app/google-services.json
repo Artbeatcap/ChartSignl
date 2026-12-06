@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1023146001158",
+    "project_id": "chartsignl-87a8a",
+    "storage_bucket": "chartsignl-87a8a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1023146001158:android:4cbe8bed0f016e7b9f9487",
+        "android_client_info": {
+          "package_name": "com.optionsplungellc.chartsignl"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA52WUNOf-noU_ZLvJjQJTN4rwpKAPdG58"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
