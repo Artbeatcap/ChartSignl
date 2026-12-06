@@ -14,6 +14,6 @@ expo-env.d.ts
 secrets/
 *.jks
 
-# Firebase FCM (download from Firebase Console — not committed)
+# Firebase client config at the project root stays local.
+# android/app/google-services.json is tracked so a requireCommit build can compile.
 google-services.json
-android/app/google-services.json
