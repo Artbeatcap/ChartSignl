@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Rect, Line as SvgLine, G, Path } from 'react-native-svg';
+import { View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import Svg, { Rect, Line as SvgLine, G, Path, Text as SvgText } from 'react-native-svg';
 import type {
   MarketDataPoint,
   AILevel,
@@ -36,6 +36,8 @@ interface StockChartProps {
   projectedPath?: ProjectedPoint[];
   expectedChangePct?: number;
   showPrediction?: boolean;
+  /** Called with the level id when a level line or its price tag is tapped. */
+  onLevelPress?: (levelId: string) => void;
 }
 
 // Improved date formatting functions
@@ -203,6 +205,27 @@ function formatCompact5DLabel(timestamp: number, data: MarketDataPoint[], tickIn
   return `${hour}:${m}${ampm}`;
 }
 
+/**
+ * A regular session lasts 6.5 hours and the overnight break is at least 17.5,
+ * so a gap this long between bars is a new session, never a quiet stretch.
+ */
+const SESSION_GAP_MS = 8 * 60 * 60 * 1000;
+
+/**
+ * Indices where a new session starts on the 1D chart, which shows the last two
+ * regular sessions back to back. Used to draw a separator between them.
+ * Found from the time gap between bars, so it does not depend on the device's
+ * time zone.
+ */
+function sessionStartIndices(data: MarketDataPoint[], interval: ChartInterval): number[] {
+  if (interval !== '1d') return [];
+  const starts: number[] = [];
+  for (let i = 1; i < data.length; i++) {
+    if (data[i].timestamp - data[i - 1].timestamp > SESSION_GAP_MS) starts.push(i);
+  }
+  return starts;
+}
+
 function getTickCount(dataLength: number, chartWidth: number): number {
   const maxTicks = chartWidth < 520 ? 4 : 6;
   return Math.min(maxTicks, dataLength);
@@ -314,6 +337,7 @@ export function StockChart({
   projectedPath = [],
   expectedChangePct,
   showPrediction = false,
+  onLevelPress,
 }: StockChartProps) {
   // Calculate domain for Y axis
   const { minPrice, maxPrice } = useMemo(() => {
@@ -350,8 +374,8 @@ export function StockChart({
       // Categorical axis - use array indices to avoid gaps
       const ticks = getCategoricalTicks(data.length, tickCount);
       
-      // Special formatter for 5D to show dates and times
-      if (interval === '5d') {
+      // 1D and 5D span several sessions: show the date at each day change, times in between
+      if (interval === '5d' || interval === '1d') {
         return {
           dataKey: 'index' as const,
           type: 'category' as const,
@@ -448,6 +472,7 @@ export function StockChart({
     projectedPath,
     expectedChangePct,
     showPrediction,
+    onLevelPress,
   };
 
   const legend =
@@ -528,6 +553,31 @@ function ChartFrame({
   );
 }
 
+/** Dotted and lighter than the solid price line, on both chart types. */
+const LEVEL_LINE_DASH = '2,4';
+const LEVEL_LINE_WIDTH = 1.5;
+const LEVEL_LINE_OPACITY = 0.45;
+const LEVEL_TAG_CHAR_WIDTH = 5.4;
+const LEVEL_TAG_GAP = 4;
+
+function levelTagText(level: AILevel, prefix: 'S' | 'R'): string {
+  return `${prefix} $${formatPrice(level.price)}${level.role ? ` · ${level.role}` : ''}`;
+}
+
+function levelTagWidth(text: string): number {
+  return Math.ceil(text.length * LEVEL_TAG_CHAR_WIDTH) + 10;
+}
+
+/** Space kept clear of the last bars so a price tag can sit to their right. */
+function levelTagGutter(supportLevels: AILevel[], resistanceLevels: AILevel[]): number {
+  const widths = [
+    ...supportLevels.map((level) => levelTagWidth(levelTagText(level, 'S'))),
+    ...resistanceLevels.map((level) => levelTagWidth(levelTagText(level, 'R'))),
+  ];
+  if (widths.length === 0) return 0;
+  return Math.max(...widths) + LEVEL_TAG_GAP;
+}
+
 // Simple candlestick chart using SVG for native
 interface SimpleCandlestickChartProps {
   data: MarketDataPoint[];
@@ -545,6 +595,8 @@ interface SimpleCandlestickChartProps {
   projectedPath?: ProjectedPoint[];
   expectedChangePct?: number;
   showPrediction?: boolean;
+  /** Called with the level id when a level line or its price tag is tapped. */
+  onLevelPress?: (levelId: string) => void;
 }
 
 function SimpleCandlestickChart({
@@ -563,13 +615,15 @@ function SimpleCandlestickChart({
   projectedPath = [],
   expectedChangePct,
   showPrediction = false,
+  onLevelPress,
 }: SimpleCandlestickChartProps) {
   const svgHeight = height - X_AXIS_HEIGHT;
   const chartHeight = svgHeight - 10;
 
-  // Right edge of drawn content (leave CHART_RIGHT_MARGIN for Y-axis labels)
-  const rightEdge = width - CHART_RIGHT_MARGIN;
-  const chartDrawableWidth = width - CHART_LEFT_MARGIN - CHART_RIGHT_MARGIN;
+  // Price ends before the level tags so the last bars stay visible.
+  const tagGutter = levelTagGutter(supportLevels, resistanceLevels);
+  const rightEdge = width - CHART_RIGHT_MARGIN - tagGutter;
+  const chartDrawableWidth = width - CHART_LEFT_MARGIN - CHART_RIGHT_MARGIN - tagGutter;
   // When a forecast is shown, candles only occupy the historical zone so the
   // prediction cone has dedicated room on the right (mirrors the line chart).
   const hasPrediction = showPrediction && projectedPath.length > 0;
@@ -606,6 +660,9 @@ function SimpleCandlestickChart({
 
   const xForIndex = (index: number) =>
     CHART_LEFT_MARGIN + index * (candleWidth + candleSpacing) + candleWidth / 2;
+
+  const sessionStarts = useMemo(() => sessionStartIndices(data, interval), [data, interval]);
+  const sessionStartSet = useMemo(() => new Set(sessionStarts), [sessionStarts]);
 
   return (
     <View style={{ width, height, overflow: 'visible' }}>
@@ -669,6 +726,23 @@ function SimpleCandlestickChart({
           strokeWidth="1"
           strokeDasharray="3,3"
         />
+
+        {/* Session separators (1D chart shows two sessions) */}
+        {sessionStarts.map((index) => {
+          const xPosition = (xForIndex(index - 1) + xForIndex(index)) / 2;
+          return (
+            <SvgLine
+              key={`session-${index}`}
+              x1={xPosition}
+              y1={10}
+              x2={xPosition}
+              y2={chartHeight + 10}
+              stroke={CHART_COLORS.grid}
+              strokeWidth="1"
+              strokeDasharray="2,4"
+            />
+          );
+        })}
 
         {/* X-axis tick marks */}
         {xAxisIndices.map((index) => {
@@ -736,7 +810,8 @@ function SimpleCandlestickChart({
                 if (point.ema9 !== undefined && point.ema9 !== null) {
                   const x = CHART_LEFT_MARGIN + index * (candleWidth + candleSpacing) + candleWidth / 2;
                   const y = priceToY(point.ema9);
-                  pathParts.push(`${isFirstPoint ? 'M' : 'L'} ${x} ${y}`);
+                  // Lift the pen at a new session so the line does not bridge the overnight gap.
+                  pathParts.push(`${isFirstPoint || sessionStartSet.has(index) ? 'M' : 'L'} ${x} ${y}`);
                   isFirstPoint = false;
                 }
               });
@@ -763,7 +838,8 @@ function SimpleCandlestickChart({
                 if (point.ema21 !== undefined && point.ema21 !== null) {
                   const x = CHART_LEFT_MARGIN + index * (candleWidth + candleSpacing) + candleWidth / 2;
                   const y = priceToY(point.ema21);
-                  pathParts.push(`${isFirstPoint ? 'M' : 'L'} ${x} ${y}`);
+                  // Lift the pen at a new session so the line does not bridge the overnight gap.
+                  pathParts.push(`${isFirstPoint || sessionStartSet.has(index) ? 'M' : 'L'} ${x} ${y}`);
                   isFirstPoint = false;
                 }
               });
@@ -795,9 +871,9 @@ function SimpleCandlestickChart({
               x2={rightEdge}
               y2={y}
               stroke={CHART_COLORS.support}
-              strokeWidth={level.strength === 'strong' ? 2 : 1.5}
-              strokeDasharray={level.strength === 'strong' ? '0' : '5,5'}
-              strokeOpacity={level.strength === 'weak' ? 0.6 : 1}
+              strokeWidth={LEVEL_LINE_WIDTH}
+              strokeDasharray={LEVEL_LINE_DASH}
+              strokeOpacity={LEVEL_LINE_OPACITY}
             />
           );
         })}
@@ -811,12 +887,20 @@ function SimpleCandlestickChart({
               x2={rightEdge}
               y2={y}
               stroke={CHART_COLORS.resistance}
-              strokeWidth={level.strength === 'strong' ? 2 : 1.5}
-              strokeDasharray={level.strength === 'strong' ? '0' : '5,5'}
-              strokeOpacity={level.strength === 'weak' ? 0.6 : 1}
+              strokeWidth={LEVEL_LINE_WIDTH}
+              strokeDasharray={LEVEL_LINE_DASH}
+              strokeOpacity={LEVEL_LINE_OPACITY}
             />
           );
         })}
+
+        {/* 6b — price tags at the right edge of each level line */}
+        <LevelTags
+          supportLevels={supportLevels}
+          resistanceLevels={resistanceLevels}
+          priceToY={priceToY}
+          rightEdge={rightEdge}
+        />
 
         {/* 7 — prediction overlay */}
         {hasPrediction && (() => {
@@ -835,6 +919,14 @@ function SimpleCandlestickChart({
           );
         })()}
       </Svg>
+      <LevelPressOverlays
+        supportLevels={supportLevels}
+        resistanceLevels={resistanceLevels}
+        priceToY={priceToY}
+        rightEdge={rightEdge}
+        leftEdge={CHART_LEFT_MARGIN}
+        onLevelPress={onLevelPress}
+      />
 
       {/* X-axis outside and below SVG */}
       <ChartXLabels
@@ -842,7 +934,7 @@ function SimpleCandlestickChart({
         indices={xAxisIndices}
         xForIndex={xForIndex}
         labelFor={(index, tickIdx) =>
-          interval === '5d'
+          interval === '5d' || interval === '1d'
             ? formatCompact5DLabel(
                 data[index]?.timestamp ?? 0,
                 data,
@@ -873,6 +965,8 @@ interface SimpleLineChartProps {
   projectedPath?: ProjectedPoint[];
   expectedChangePct?: number;
   showPrediction?: boolean;
+  /** Called with the level id when a level line or its price tag is tapped. */
+  onLevelPress?: (levelId: string) => void;
 }
 
 const X_AXIS_HEIGHT = 22;
@@ -895,10 +989,12 @@ function SimpleLineChart({
   projectedPath = [],
   expectedChangePct,
   showPrediction = false,
+  onLevelPress,
 }: SimpleLineChartProps) {
   const chartSvgHeight = height - X_AXIS_HEIGHT;
-  const rightEdge = width - 30;
-  const chartDrawableWidth = width - CHART_LEFT_MARGIN - 30;
+  const tagGutter = levelTagGutter(supportLevels, resistanceLevels);
+  const rightEdge = width - 30 - tagGutter;
+  const chartDrawableWidth = width - CHART_LEFT_MARGIN - 30 - tagGutter;
 
   const layout = getPredictionLayout(CHART_LEFT_MARGIN, chartDrawableWidth);
   const hasPrediction = showPrediction && projectedPath.length > 0;
@@ -917,6 +1013,9 @@ function SimpleLineChart({
       ? layout.xForHistoricalIndex(i, data.length)
       : CHART_LEFT_MARGIN + i * stepX;
 
+  const sessionStarts = useMemo(() => sessionStartIndices(data, interval), [data, interval]);
+  const sessionStartSet = useMemo(() => new Set(sessionStarts), [sessionStarts]);
+
   const tickCount = getTickCount(data.length, width);
   const xAxisIndices = useMemo(() => {
     if (data.length === 0) return [];
@@ -932,8 +1031,9 @@ function SimpleLineChart({
     return <View style={{ width, height }} />;
   }
 
+  // Lift the pen at a new session so the line does not bridge the overnight gap.
   const closePathD = data
-    .map((point, i) => `${i === 0 ? 'M' : 'L'} ${xForIndex(i)} ${priceToY(point.close)}`)
+    .map((point, i) => `${i === 0 || sessionStartSet.has(i) ? 'M' : 'L'} ${xForIndex(i)} ${priceToY(point.close)}`)
     .join(' ');
 
   return (
@@ -997,6 +1097,23 @@ function SimpleLineChart({
             strokeDasharray="3,3"
           />
 
+          {/* Session separators (1D chart shows two sessions) */}
+          {sessionStarts.map((index) => {
+            const xPosition = (xForIndex(index - 1) + xForIndex(index)) / 2;
+            return (
+              <SvgLine
+                key={`session-${index}`}
+                x1={xPosition}
+                y1={10}
+                x2={xPosition}
+                y2={chartSvgHeight - 10}
+                stroke={CHART_COLORS.grid}
+                strokeWidth="1"
+                strokeDasharray="2,4"
+              />
+            );
+          })}
+
           {xAxisIndices.map((index) => {
             const xPosition = xForIndex(index);
             const bottomY = chartSvgHeight - 10;
@@ -1025,7 +1142,7 @@ function SimpleLineChart({
               const parts: string[] = [];
               data.forEach((point, i) => {
                 if (point.ema9 != null) {
-                  parts.push(`${parts.length ? 'L' : 'M'} ${xForIndex(i)} ${priceToY(point.ema9)}`);
+                  parts.push(`${parts.length && !sessionStartSet.has(i) ? 'L' : 'M'} ${xForIndex(i)} ${priceToY(point.ema9)}`);
                 }
               });
               return parts.length ? (
@@ -1044,7 +1161,7 @@ function SimpleLineChart({
               const parts: string[] = [];
               data.forEach((point, i) => {
                 if (point.ema21 != null) {
-                  parts.push(`${parts.length ? 'L' : 'M'} ${xForIndex(i)} ${priceToY(point.ema21)}`);
+                  parts.push(`${parts.length && !sessionStartSet.has(i) ? 'L' : 'M'} ${xForIndex(i)} ${priceToY(point.ema21)}`);
                 }
               });
               return parts.length ? (
@@ -1066,9 +1183,9 @@ function SimpleLineChart({
               x2={rightEdge}
               y2={priceToY(level.price)}
               stroke={CHART_COLORS.support}
-              strokeWidth={level.strength === 'strong' ? 2 : 1.5}
-              strokeDasharray={level.strength === 'strong' ? '0' : '5,5'}
-              strokeOpacity={level.strength === 'weak' ? 0.6 : 1}
+              strokeWidth={LEVEL_LINE_WIDTH}
+              strokeDasharray={LEVEL_LINE_DASH}
+              strokeOpacity={LEVEL_LINE_OPACITY}
             />
           ))}
 
@@ -1080,11 +1197,18 @@ function SimpleLineChart({
               x2={rightEdge}
               y2={priceToY(level.price)}
               stroke={CHART_COLORS.resistance}
-              strokeWidth={level.strength === 'strong' ? 2 : 1.5}
-              strokeDasharray={level.strength === 'strong' ? '0' : '5,5'}
-              strokeOpacity={level.strength === 'weak' ? 0.6 : 1}
+              strokeWidth={LEVEL_LINE_WIDTH}
+              strokeDasharray={LEVEL_LINE_DASH}
+              strokeOpacity={LEVEL_LINE_OPACITY}
             />
           ))}
+
+          <LevelTags
+            supportLevels={supportLevels}
+            resistanceLevels={resistanceLevels}
+            priceToY={priceToY}
+            rightEdge={rightEdge}
+          />
 
           {hasPrediction && (() => {
             const lastIndex = data.length - 1;
@@ -1132,6 +1256,14 @@ function SimpleLineChart({
             );
           })()}
         </Svg>
+        <LevelPressOverlays
+          supportLevels={supportLevels}
+          resistanceLevels={resistanceLevels}
+          priceToY={priceToY}
+          rightEdge={rightEdge}
+          leftEdge={CHART_LEFT_MARGIN}
+          onLevelPress={onLevelPress}
+        />
       </View>
 
       {/* X-axis labels - outside and below SVG */}
@@ -1140,7 +1272,7 @@ function SimpleLineChart({
         indices={xAxisIndices}
         xForIndex={xForIndex}
         labelFor={(index, tickIdx) =>
-          interval === '5d'
+          interval === '5d' || interval === '1d'
             ? formatCompact5DLabel(
                 data[index]?.timestamp ?? 0,
                 data,
@@ -1155,6 +1287,210 @@ function SimpleLineChart({
 }
 
 // Helper components
+const LEVEL_TAG_HEIGHT = 14;
+/** Half the height of a level tap strip when the line has room around it (28px total). */
+const LEVEL_HIT_HALF_HEIGHT = 14;
+/** Price tags stay at least this far apart, even when the lines are closer. */
+const LEVEL_TAG_MIN_GAP = LEVEL_TAG_HEIGHT + 6;
+const LEVEL_PRESS_STYLE = Platform.OS === 'web' ? { cursor: 'pointer' as const } : undefined;
+
+type LevelMark = {
+  level: AILevel;
+  color: string;
+  prefix: 'S' | 'R';
+  /** Y of the level line. */
+  y: number;
+  /** Y of the price tag. Pushed apart when two lines would stack their tags. */
+  tagY: number;
+  text: string;
+};
+
+/** Spread sorted positions so each pair is at least minGap apart, centered on the cluster. */
+function separatedYs(ys: number[], minGap: number): number[] {
+  const order = ys.map((y, i) => ({ y, i })).sort((a, b) => a.y - b.y);
+  const placed = order.map((item) => item.y);
+  let start = 0;
+  while (start < order.length) {
+    let end = start;
+    while (end + 1 < order.length && order[end + 1].y - order[end].y < minGap) end += 1;
+    if (end > start) {
+      const cluster = order.slice(start, end + 1);
+      const mid = cluster.reduce((sum, item) => sum + item.y, 0) / cluster.length;
+      const top = mid - ((cluster.length - 1) * minGap) / 2;
+      cluster.forEach((_, k) => {
+        placed[start + k] = top + k * minGap;
+      });
+    }
+    start = end + 1;
+  }
+  const result = new Array<number>(ys.length);
+  order.forEach((item, sortedIndex) => {
+    result[item.i] = placed[sortedIndex];
+  });
+  return result;
+}
+
+/** Tap band for each line. Bands meet at the midpoint, so a close pair does not share one target. */
+function lineHitBands(ys: number[]): { top: number; height: number }[] {
+  const order = ys.map((y, i) => ({ y, i })).sort((a, b) => a.y - b.y);
+  const bands = new Array<{ top: number; height: number }>(ys.length);
+  order.forEach((item, sorted) => {
+    const prev = order[sorted - 1];
+    const next = order[sorted + 1];
+    let top = item.y - LEVEL_HIT_HALF_HEIGHT;
+    let bottom = item.y + LEVEL_HIT_HALF_HEIGHT;
+    if (prev) top = Math.max(top, (prev.y + item.y) / 2);
+    if (next) bottom = Math.min(bottom, (item.y + next.y) / 2);
+    bands[item.i] = { top, height: Math.max(0, bottom - top) };
+  });
+  return bands;
+}
+
+function levelMarks(
+  supportLevels: AILevel[],
+  resistanceLevels: AILevel[],
+  priceToY: (price: number) => number
+): LevelMark[] {
+  const marks = [
+    ...supportLevels.map((level) => ({ level, color: CHART_COLORS.support, prefix: 'S' as const })),
+    ...resistanceLevels.map((level) => ({ level, color: CHART_COLORS.resistance, prefix: 'R' as const })),
+  ]
+    .map((t) => ({
+      ...t,
+      y: priceToY(t.level.price),
+      text: levelTagText(t.level, t.prefix),
+    }))
+    .filter((t) => Number.isFinite(t.y));
+  const tagYs = separatedYs(
+    marks.map((t) => t.y),
+    LEVEL_TAG_MIN_GAP
+  );
+  return marks.map((t, i) => ({ ...t, tagY: tagYs[i] }));
+}
+
+/**
+ * Small price tag on the right end of each level line ("R $352.10", "S $305.20 · entry"),
+ * so users do not need the legend to read a line. Every level gets a tag.
+ * Tags that would sit on top of each other are pushed apart.
+ */
+function LevelTags({
+  supportLevels,
+  resistanceLevels,
+  priceToY,
+  rightEdge,
+}: {
+  supportLevels: AILevel[];
+  resistanceLevels: AILevel[];
+  priceToY: (price: number) => number;
+  rightEdge: number;
+}) {
+  const tags = levelMarks(supportLevels, resistanceLevels, priceToY);
+
+  return (
+    <G>
+      {tags.map((tag) => {
+        const width = levelTagWidth(tag.text);
+        const x = rightEdge + LEVEL_TAG_GAP;
+        return (
+          <G key={`tag-${tag.prefix}-${tag.level.id}`}>
+            <Rect
+              x={x}
+              y={tag.tagY - LEVEL_TAG_HEIGHT / 2}
+              width={width}
+              height={LEVEL_TAG_HEIGHT}
+              rx={4}
+              fill={tag.color}
+            />
+            <SvgText
+              x={x + width / 2}
+              y={tag.tagY + 3}
+              fontSize={9}
+              fontWeight="600"
+              fill="#FFFFFF"
+              textAnchor="middle"
+            >
+              {tag.text}
+            </SvgText>
+          </G>
+        );
+      })}
+    </G>
+  );
+}
+
+/**
+ * Real press targets over each level line and price tag.
+ * Touches on the chart drawing itself are swallowed by the scrolling page on
+ * Android and iPhone, so the targets sit on top of the drawing.
+ */
+function LevelPressOverlays({
+  supportLevels,
+  resistanceLevels,
+  priceToY,
+  rightEdge,
+  leftEdge,
+  onLevelPress,
+}: {
+  supportLevels: AILevel[];
+  resistanceLevels: AILevel[];
+  priceToY: (price: number) => number;
+  rightEdge: number;
+  leftEdge: number;
+  onLevelPress?: (levelId: string) => void;
+}) {
+  if (!onLevelPress) return null;
+  const marks = levelMarks(supportLevels, resistanceLevels, priceToY);
+  const bands = lineHitBands(marks.map((mark) => mark.y));
+  const lineWidth = Math.max(0, rightEdge - leftEdge);
+
+  return (
+    <>
+      {marks.map((tag, i) =>
+        bands[i].height >= 1 ? (
+          <Pressable
+            key={`hit-${tag.prefix}-${tag.level.id}`}
+            onPress={() => onLevelPress(tag.level.id)}
+            accessibilityRole="button"
+            accessibilityLabel={`Details for ${tag.text}`}
+            style={[
+              {
+                position: 'absolute',
+                left: leftEdge,
+                top: bands[i].top,
+                width: lineWidth,
+                height: bands[i].height,
+                zIndex: 20,
+                backgroundColor: 'transparent',
+              },
+              LEVEL_PRESS_STYLE,
+            ]}
+          />
+        ) : null
+      )}
+      {marks.map((tag) => (
+        <Pressable
+          key={`tag-hit-${tag.prefix}-${tag.level.id}`}
+          onPress={() => onLevelPress(tag.level.id)}
+          accessibilityRole="button"
+          accessibilityLabel={`Details for ${tag.text}`}
+          style={[
+            {
+              position: 'absolute',
+              left: rightEdge + LEVEL_TAG_GAP,
+              top: tag.tagY - LEVEL_TAG_MIN_GAP / 2,
+              width: levelTagWidth(tag.text),
+              height: LEVEL_TAG_MIN_GAP,
+              zIndex: 21,
+              backgroundColor: 'transparent',
+            },
+            LEVEL_PRESS_STYLE,
+          ]}
+        />
+      ))}
+    </>
+  );
+}
+
 function TooltipRow({
   label,
   value,

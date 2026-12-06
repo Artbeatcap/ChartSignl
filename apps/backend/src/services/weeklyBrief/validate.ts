@@ -12,27 +12,31 @@ const sectorItemSchema = z.object({
   pct: z.number(),
 });
 
-const optionalStr = z.preprocess(
-  (v) => (v == null ? undefined : v),
-  z.string().optional()
-);
-
 const moverItemSchema = z.object({
   ticker: z.string(),
   pct: z.string(),
   dir: z.enum(['up', 'down']),
   why: z.string(),
-  companyName: optionalStr,
-  reasonUrl: optionalStr,
-  windowLabel: optionalStr,
 });
 
 const levelSetSchema = z.object({
-  pivot: optionalStr,
+  pivot: z.string().optional(),
   support: z.string(),
-  support2: optionalStr,
+  support2: z.string().optional(),
   resistance: z.string(),
-  resistance2: optionalStr,
+  resistance2: z.string().optional(),
+});
+
+const levelCallSchema = z.object({
+  ticker: z.string().min(1),
+  level: z.number(),
+  condition: z.enum(['hold', 'reclaim', 'break', 'close_above', 'close_below']),
+  horizonSessions: z.number().int().positive().optional().default(1),
+});
+
+const scenarioSchema = z.object({
+  name: z.string().min(1),
+  condition: z.string().min(1),
 });
 
 const weekAheadBulletSchema = z.object({
@@ -59,7 +63,9 @@ export const weeklyContentSchema = z.object({
   movers: z.array(moverItemSchema).default([]),
   levels: z.record(levelSetSchema).default({}),
   week_ahead_bullets: z.array(weekAheadBulletSchema).default([]),
-  earnings_bullets: z.array(weekAheadBulletSchema).optional().default([]),
+  level_calls: z.array(levelCallSchema).optional().default([]),
+  scenarios: z.array(scenarioSchema).optional().default([]),
+  promptVersion: z.string().optional(),
   sections: sectionsSchema,
 });
 

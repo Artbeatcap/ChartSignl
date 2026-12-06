@@ -182,8 +182,19 @@ create trigger trg_auto_subscribe_profile
   for each row execute function public.auto_subscribe_new_profile();
 
 -- ---------------------------------------------------------------------------
--- Existing-account backfill lives in
--- supabase/migrations/20260903223300_backfill_newsletter_from_profiles.sql
--- Confirmed app accounts are imported; unsubscribed/bounced/complained rows
--- are left untouched. Unconfirmed / never-signed-in profiles are skipped.
+-- OPTIONAL cutover backfill.
+-- Existing daily_brief_opt_in users already receive the SendGrid brief.
+-- Run this when you point delivery at newsletter_subscribers so the two
+-- lists do not drift. Safe for people who were already opted in.
 -- ---------------------------------------------------------------------------
+-- insert into public.newsletter_subscribers (email, user_id, status, source)
+-- select p.email, p.id, 'subscribed', 'app_signup'
+-- from public.profiles p
+-- inner join auth.users u on u.id = p.id
+-- where p.daily_brief_opt_in = true
+--   and p.email is not null
+--   and trim(p.email) <> ''
+--   and u.email_confirmed_at is not null
+-- on conflict (email) do update
+--   set user_id = excluded.user_id
+--   where public.newsletter_subscribers.status = 'subscribed';

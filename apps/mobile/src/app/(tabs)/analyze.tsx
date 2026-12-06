@@ -16,7 +16,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, SymbolSearch, StockChart, EmailVerificationBanner, PredictionSummary, DataFreshnessBadge, DataFreshnessSheet } from '../../components';
+import { Button, Card, SymbolSearch, StockChart, ChartViewport, EmailVerificationBanner, PredictionSummary, DataFreshnessBadge, DataFreshnessSheet, LevelDetailSheet } from '../../components';
 import {
   InfoButton,
   AnalysisEducationFooter,
@@ -25,8 +25,9 @@ import { ChartLayerToggles } from '../../components/chart';
 import { useChartLayers } from '../../store/chartLayerStore';
 import { useAuthStore } from '../../store/authStore';
 import { useOnboardingStore } from '../../store/onboardingStore';
-import { fetchMarketDataWithIndicators, formatPrice, calculatePriceChange } from '../../lib/marketData';
-import { findLocalLevels, detectTrend, analyzeChartData } from '../../lib/chartAnalysis';
+import { fetchMarketDataWithIndicators, formatPrice, calculatePriceChange, calculateLatestSessionChange } from '../../lib/marketData';
+import { fetchChartLevels, detectTrend, analyzeChartData } from '../../lib/chartAnalysis';
+import { viewRange, type ChartView } from '../../lib/chartViewport';
 import { getUsage, getAnalysis, getPrediction, createPrediction, getCurrentUser, runGuestAnalyze, getGuestAnalyzeStatus } from '../../lib/api';
 import { getWeeklyAtlasLimit, getWeeklyAtlasUsed, isWeeklyAtlasLocked } from '../../lib/usage';
 import { friendlyAtlasError } from '../../lib/atlasError';
@@ -89,14 +90,11 @@ export default function AnalyzeScreen() {
   // Atlas Analysis state
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [aiAnalysis, setAiAnalysis] = useState<EnhancedAIAnalysis | null>(null);
+  const [selectedLevelId, setSelectedLevelId] = useState<string | null>(null);
   const [freshnessSheet, setFreshnessSheet] = useState<{
     freshness?: DataFreshness;
     historical?: boolean;
   } | null>(null);
-  const [localLevels, setLocalLevels] = useState<{ support: AILevel[]; resistance: AILevel[] }>({
-    support: [],
-    resistance: [],
-  });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // AI Prediction state
@@ -296,15 +294,39 @@ export default function AnalyzeScreen() {
     retry: 2,
   });
   const safeChartData = chartQuery?.data ?? [];
+
+  // Zoom and scroll-back. `safeChartData` stays the default window that levels,
+  // the price change and Atlas describe; only the bars drawn change.
+  const chartHistory = chartQuery?.history ?? safeChartData;
+  const [chartView, setChartView] = useState<ChartView | null>(null);
+  useEffect(() => {
+    setChartView(null);
+  }, [selectedSymbol, selectedInterval]);
+  const defaultChartView = useMemo<ChartView>(
+    () => ({ count: safeChartData.length, endOffset: 0 }),
+    [safeChartData.length],
+  );
+  const activeChartView = chartView ?? defaultChartView;
+  const viewChartData = useMemo(() => {
+    if (!chartView) return safeChartData;
+    const { start, end } = viewRange(chartView, chartHistory.length);
+    return chartHistory.slice(start, end);
+  }, [chartView, chartHistory, safeChartData]);
+  // The forecast is drawn from the newest bar, so it only fits when that bar is on screen.
+  const chartShowsLatest = activeChartView.endOffset === 0;
   const chartFreshness = chartQuery?.freshness;
 
-  // Calculate local levels when data changes
-  useEffect(() => {
-    if (safeChartData.length > 0) {
-      const levels = findLocalLevels(safeChartData);
-      setLocalLevels(levels);
-    }
-  }, [safeChartData]);
+  // Levels before Atlas runs: same backend function and bar window Atlas uses,
+  // so the lines keep their prices when Atlas results arrive.
+  const lastBarTimestamp =
+    safeChartData.length > 0 ? safeChartData[safeChartData.length - 1].timestamp : 0;
+  const levelsQuery = useQuery({
+    queryKey: ['chartLevels', selectedSymbol, selectedInterval, safeChartData.length, lastBarTimestamp],
+    queryFn: () => fetchChartLevels(selectedSymbol, selectedInterval, safeChartData),
+    enabled: chartLayers.levels && !aiAnalysis && safeChartData.length >= 20,
+    staleTime: 1000 * 60,
+    retry: 1,
+  });
 
   // Check for pending email verification on mount and trigger modal
   useEffect(() => {
@@ -316,8 +338,11 @@ export default function AnalyzeScreen() {
 
   // Price change calculation
   const priceChange = useMemo(() => {
-    return calculatePriceChange(safeChartData);
-  }, [safeChartData]);
+    // 1D shows two sessions; its change is the latest session against the prior close.
+    return selectedInterval === '1d'
+      ? calculateLatestSessionChange(safeChartData)
+      : calculatePriceChange(safeChartData);
+  }, [safeChartData, selectedInterval]);
 
   // Current price
   const currentPrice = safeChartData.length > 0 ? safeChartData[safeChartData.length - 1].close : 0;
@@ -437,16 +462,66 @@ export default function AnalyzeScreen() {
 
   const volumeProfile = aiAnalysis?.technicalDetails?.raw?.volumeProfile ?? null;
   const dataHasVolume = safeChartData.some((d) => (d.volume ?? 0) > 0);
-  const chartSupportLevels = chartLayers.levels
-    ? aiAnalysis
-      ? convertToAILevels(aiAnalysis.supportLevels)
-      : localLevels.support
-    : [];
-  const chartResistanceLevels = chartLayers.levels
-    ? aiAnalysis
-      ? convertToAILevels(aiAnalysis.resistanceLevels)
-      : localLevels.resistance
-    : [];
+  // Before Atlas: only the nearest support and nearest resistance.
+  // After Atlas: Atlas's levels (same engine, same ids), tagged with their trade-idea role.
+  const preAtlasLevels = levelsQuery.data;
+  const levelRoles = aiAnalysis ? tradeIdeaLevelRoles(aiAnalysis) : new Map<string, 'entry' | 'target'>();
+  const chartSupportLevels = !chartLayers.levels
+    ? []
+    : aiAnalysis
+      ? convertToAILevels(aiAnalysis.supportLevels, levelRoles)
+      : preAtlasLevels
+        ? convertToAILevels(nearestLevel(preAtlasLevels.supportLevels, 'support'))
+        : [];
+  const chartResistanceLevels = !chartLayers.levels
+    ? []
+    : aiAnalysis
+      ? convertToAILevels(aiAnalysis.resistanceLevels, levelRoles)
+      : preAtlasLevels
+        ? convertToAILevels(nearestLevel(preAtlasLevels.resistanceLevels, 'resistance'))
+        : [];
+  // Tap-a-level panel. Ids are shared by the pre-Atlas levels and Atlas, so a
+  // selection survives Atlas finishing while the panel is open.
+  const selectedLevel: ScoredLevel | null = useMemo(() => {
+    if (!selectedLevelId) return null;
+    const pool: ScoredLevel[] = aiAnalysis
+      ? [
+          ...aiAnalysis.supportLevels,
+          ...aiAnalysis.resistanceLevels,
+          ...(aiAnalysis.allSupportLevels ?? []),
+          ...(aiAnalysis.allResistanceLevels ?? []),
+        ]
+      : preAtlasLevels
+        ? [
+            ...preAtlasLevels.supportLevels,
+            ...preAtlasLevels.resistanceLevels,
+            ...preAtlasLevels.allSupportLevels,
+            ...preAtlasLevels.allResistanceLevels,
+          ]
+        : [];
+    return pool.find((l) => l.id === selectedLevelId) ?? null;
+  }, [selectedLevelId, aiAnalysis, preAtlasLevels]);
+  const selectedLevelIdeas = useMemo(
+    () =>
+      selectedLevel && aiAnalysis
+        ? (aiAnalysis.tradeIdeas ?? []).filter(
+            (idea) =>
+              idea.entryLevelId === selectedLevel.id || idea.targetLevelId === selectedLevel.id
+          )
+        : [],
+    [selectedLevel, aiAnalysis]
+  );
+  const selectedLevelAlertActive =
+    !!selectedLevel &&
+    activeAlerts.some(
+      (a) =>
+        a.symbol === (aiAnalysis?.symbol ?? selectedSymbol) &&
+        a.level_type === selectedLevel.type &&
+        isPriceWithinTolerance(selectedLevel.price, a.level_price)
+    );
+
+  const levelsUnavailable =
+    chartLayers.levels && !aiAnalysis && safeChartData.length > 0 && levelsQuery.isError;
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
@@ -648,8 +723,15 @@ export default function AnalyzeScreen() {
               <Button title="Retry" onPress={() => refetch()} variant="outline" size="sm" />
             </View>
           ) : (
+            <ChartViewport
+              total={chartHistory.length}
+              defaultView={defaultChartView}
+              view={activeChartView}
+              onChange={setChartView}
+              onReset={() => setChartView(null)}
+            >
             <StockChart
-              data={safeChartData}
+              data={viewChartData}
               symbol={selectedSymbol}
               interval={selectedInterval}
               viewType={viewType}
@@ -662,9 +744,25 @@ export default function AnalyzeScreen() {
               height={chartHeight}
               projectedPath={prediction?.projectedPath}
               expectedChangePct={prediction?.expectedChangePct}
-              showPrediction={showPredictionOverlay && !!prediction}
+              showPrediction={showPredictionOverlay && !!prediction && chartShowsLatest}
+              onLevelPress={setSelectedLevelId}
             />
+            </ChartViewport>
           )}
+          {levelsUnavailable ? (
+            <TouchableOpacity
+              style={styles.levelsUnavailable}
+              onPress={() => levelsQuery.refetch()}
+              accessibilityRole="button"
+              accessibilityLabel="Levels unavailable. Tap to retry."
+            >
+              <Ionicons name="alert-circle-outline" size={14} color={colors.neutral[500]} />
+              <Text style={styles.levelsUnavailableText}>Levels unavailable · tap to retry</Text>
+            </TouchableOpacity>
+          ) : chartLayers.levels &&
+            (chartSupportLevels.length > 0 || chartResistanceLevels.length > 0) ? (
+            <Text style={styles.levelHint}>Tap a line or its price tag for details</Text>
+          ) : null}
         </Card>
 
         {/* Trend / Atlas summary */}
@@ -812,6 +910,35 @@ export default function AnalyzeScreen() {
                 }
               />
             </View>
+
+            {aiAnalysis.guide && (
+              <View style={styles.guideSection} testID="analysis-plain-language-guide">
+                <View style={styles.guideBlock}>
+                  <Text style={styles.guideLabel}>The read</Text>
+                  <Text style={styles.guideText}>{aiAnalysis.guide.whatIsHappening}</Text>
+                </View>
+                {aiAnalysis.guide.marketContext ? (
+                  <View style={styles.guideBlock}>
+                    <Text style={styles.guideLabel}>Sector</Text>
+                    <Text style={styles.guideText}>{aiAnalysis.guide.marketContext}</Text>
+                  </View>
+                ) : null}
+                <View style={styles.guideBlock}>
+                  <Text style={styles.guideLabel}>Levels in play</Text>
+                  {aiAnalysis.guide.whatToWatch.map((item, i) => (
+                    <View key={i} style={styles.guideBulletRow}>
+                      <Text style={styles.guideBullet}>•</Text>
+                      <Text style={[styles.guideText, styles.guideBulletText]}>{item}</Text>
+                    </View>
+                  ))}
+                </View>
+                <View style={styles.guideBlock}>
+                  <Text style={styles.guideLabel}>What changes the view</Text>
+                  <Text style={styles.guideText}>{aiAnalysis.guide.whatWouldChange}</Text>
+                  <Text style={styles.guideFootnote}>{aiAnalysis.guide.whenToReassess}</Text>
+                </View>
+              </View>
+            )}
 
             {/* Lightweight confirmation after setting/removing alerts */}
             {alertFeedback && isNative && (
@@ -990,6 +1117,27 @@ export default function AnalyzeScreen() {
             visible={!!freshnessSheet}
             onClose={() => setFreshnessSheet(null)}
           />
+          <LevelDetailSheet
+            visible={!!selectedLevel}
+            onClose={() => setSelectedLevelId(null)}
+            level={selectedLevel}
+            symbol={aiAnalysis?.symbol ?? selectedSymbol}
+            currentPrice={currentPrice}
+            hasAtlas={!!aiAnalysis}
+            tradeIdeas={selectedLevelIdeas}
+            onAskAtlas={handleAnalyze}
+            isAnalyzing={isAnalyzing}
+            askAtlasLocked={analyzeLocked}
+            alert={
+              isNative && aiAnalysis && selectedLevel
+                ? {
+                    active: selectedLevelAlertActive,
+                    busy: createAlertMutation.isPending || deleteAlertMutation.isPending,
+                    onToggle: () => handleToggleLevelAlert(selectedLevel, selectedLevel.type),
+                  }
+                : undefined
+            }
+          />
         </View>
       </View>
     </SafeAreaView>
@@ -1032,7 +1180,40 @@ function trendDirectionColor(direction: 'bullish' | 'bearish' | 'neutral') {
   return colors.neutral[400];
 }
 
-function convertToAILevels(scoredLevels: ScoredLevel[]): AILevel[] {
+/** Level id → role, from Atlas trade ideas. A level used in two different roles gets none. */
+function tradeIdeaLevelRoles(analysis: EnhancedAIAnalysis): Map<string, 'entry' | 'target'> {
+  const roles = new Map<string, 'entry' | 'target'>();
+  const conflicted = new Set<string>();
+  const assign = (id: string | undefined, role: 'entry' | 'target') => {
+    if (!id || conflicted.has(id)) return;
+    const existing = roles.get(id);
+    if (existing && existing !== role) {
+      roles.delete(id);
+      conflicted.add(id);
+      return;
+    }
+    roles.set(id, role);
+  };
+  for (const idea of analysis.tradeIdeas ?? []) {
+    assign(idea.entryLevelId, 'entry');
+    assign(idea.targetLevelId, 'target');
+  }
+  return roles;
+}
+
+/** Closest level to price: highest support, lowest resistance. */
+function nearestLevel(levels: ScoredLevel[], type: 'support' | 'resistance'): ScoredLevel[] {
+  if (levels.length === 0) return [];
+  const pick = levels.reduce((best, l) =>
+    type === 'support' ? (l.price > best.price ? l : best) : (l.price < best.price ? l : best)
+  );
+  return [pick];
+}
+
+function convertToAILevels(
+  scoredLevels: ScoredLevel[],
+  roles?: Map<string, 'entry' | 'target'>
+): AILevel[] {
   return scoredLevels.map(level => ({
     id: level.id,
     type: level.type,
@@ -1040,6 +1221,7 @@ function convertToAILevels(scoredLevels: ScoredLevel[]): AILevel[] {
     strength: level.strength,
     touches: level.factors.historicalTouches.count,
     description: level.description,
+    role: roles?.get(level.id),
   }));
 }
 
@@ -1391,6 +1573,24 @@ const styles = StyleSheet.create({
     color: colors.neutral[500],
     marginBottom: spacing.md,
   },
+  levelsUnavailable: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    paddingTop: spacing.sm,
+  },
+  levelsUnavailableText: {
+    ...typography.bodySm,
+    color: colors.neutral[500],
+  },
+  levelHint: {
+    ...typography.labelSm,
+    color: colors.neutral[500],
+    textAlign: 'center',
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.sm,
+  },
   chartErrorDetail: {
     ...typography.bodySm,
     color: colors.neutral[400],
@@ -1703,6 +1903,46 @@ const styles = StyleSheet.create({
     color: colors.neutral[700],
     marginBottom: spacing.xs,
     lineHeight: 22,
+  },
+  guideSection: {
+    marginTop: spacing.md,
+    marginBottom: spacing.lg,
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.neutral[100],
+  },
+  guideBlock: {
+    marginBottom: spacing.md,
+  },
+  guideLabel: {
+    ...typography.labelSm,
+    color: colors.neutral[500],
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: spacing.xs,
+  },
+  guideText: {
+    ...typography.bodyMd,
+    color: colors.neutral[800],
+    lineHeight: 22,
+  },
+  guideBulletRow: {
+    flexDirection: 'row',
+    marginBottom: 2,
+  },
+  guideBullet: {
+    ...typography.bodyMd,
+    color: colors.neutral[400],
+    width: 14,
+    lineHeight: 22,
+  },
+  guideBulletText: {
+    flex: 1,
+  },
+  guideFootnote: {
+    ...typography.bodySm,
+    color: colors.neutral[500],
+    marginTop: spacing.xs,
   },
   ideasSection: {
     marginTop: spacing.md,

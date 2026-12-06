@@ -3,7 +3,7 @@ import { z } from 'zod';
 const tapeItemSchema = z.object({
   symbol: z.string(),
   price: z.string(),
-  pct: z.number().nullable(),
+  pct: z.preprocess((value) => (value === undefined ? null : value), z.number().nullable()),
 });
 
 const sectorItemSchema = z.object({
@@ -17,12 +17,14 @@ const optionalStr = z.preprocess(
   z.string().optional()
 );
 
+const blankable = z.string().nullish().transform((value) => value ?? '');
+
 const moverItemSchema = z.object({
   ticker: z.string(),
   pct: z.string(),
   dir: z.enum(['up', 'down']),
   why: z.string(),
-  companyName: z.string().optional(),
+  companyName: optionalStr,
   reasonUrl: optionalStr,
   window: z
     .enum(['index_driver', 'premarket', 'prior_session'])
@@ -30,8 +32,9 @@ const moverItemSchema = z.object({
     .default('prior_session'),
   priorSessionPct: optionalStr,
   premarketPct: optionalStr,
-  isEarnings: z.boolean().optional().default(false),
-  hasCatalyst: z.boolean().optional().default(true),
+  isEarnings: z.preprocess((value) => (value == null ? undefined : value), z.boolean().optional().default(false)),
+  hasCatalyst: z.preprocess((value) => (value == null ? undefined : value), z.boolean().optional().default(true)),
+  groupTickers: z.array(z.string()).optional(),
 });
 
 const levelSetSchema = z.object({
@@ -45,22 +48,36 @@ const levelSetSchema = z.object({
 const catalystBulletSchema = z.object({
   date: z.string(),
   event: z.string(),
-  why: z.string().optional(),
+  why: optionalStr,
+});
+
+const levelCallSchema = z.object({
+  ticker: z.string().min(1),
+  level: z.number(),
+  condition: z.enum(['hold', 'reclaim', 'break', 'close_above', 'close_below']),
+  horizonSessions: z.number().int().positive().optional().default(1),
+});
+
+const scenarioSchema = z.object({
+  name: z.string().min(1),
+  condition: z.string().min(1),
 });
 
 const headlineItemSchema = z.object({
   headline: z.string(),
-  summary: z.string().optional().default(''),
+  summary: z.preprocess((value) => (value == null ? undefined : value), z.string().optional().default('')),
+  url: optionalStr,
 });
 
 const sectionsSchema = z.object({
-  greeting: z.string().optional().default(''),
+  greeting: blankable,
   opening_bias: z.string().min(1),
-  session_setup_html: z.string().optional().default(''),
-  key_level_note: z.string().optional().default(''),
-  todays_watch_html: z.string().optional().default(''),
-  biggest_risk: z.string().optional().default(''),
-  signoff: z.string().optional().default(''),
+  session_setup_html: blankable,
+  context_html: blankable.optional().default(''),
+  key_level_note: blankable,
+  todays_watch_html: blankable,
+  biggest_risk: blankable,
+  signoff: blankable,
 });
 
 export const dailyContentSchema = z.object({
@@ -68,13 +85,20 @@ export const dailyContentSchema = z.object({
   date_label: z.string().min(1),
   generated_at: z.string().min(1),
   data_stale: z.boolean(),
-  preheader: z.string().optional(),
+  preheader: optionalStr,
   tape: z.array(tapeItemSchema).min(1),
   sectors: z.array(sectorItemSchema).default([]),
   movers: z.array(moverItemSchema).default([]),
   levels: z.record(levelSetSchema).default({}),
   catalyst_bullets: z.array(catalystBulletSchema).default([]),
   headlines: z.array(headlineItemSchema).default([]),
+  level_calls: z.preprocess((value) => (value == null ? undefined : value), z.array(levelCallSchema).optional().default([])),
+  scenarios: z.preprocess((value) => (value == null ? undefined : value), z.array(scenarioSchema).optional().default([])),
+  promptVersion: z.preprocess((value) => (value == null ? undefined : value), z.string().optional()),
+  gate_block_codes: z.preprocess((value) => (value == null ? undefined : value), z.array(z.string()).optional()),
+  assembly: z.enum(['full', 'partial', 'skeleton']).optional(),
+  section_outcomes: z.array(z.object({ section: z.string(), outcome: z.string() })).optional(),
+  brief_sources: z.record(z.unknown()).optional(),
   sections: sectionsSchema,
 });
 

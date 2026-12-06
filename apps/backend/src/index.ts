@@ -38,15 +38,15 @@ console.log(`  SMTP (deletion emails): ${process.env.SMTP_HOST && process.env.SM
 console.log(`  CRON_SECRET (push price checks): ${process.env.CRON_SECRET ? '✓ Set' : '✗ Missing (n8n /check-prices will fail)'}`);
 console.log(`  SENDGRID_API_KEY (briefs + newsletter): ${process.env.SENDGRID_API_KEY ? '✓ Set' : '✗ Missing (brief/newsletter send will fail)'}`);
 console.log(`  SENDGRID_WEBHOOK_PUBLIC_KEY: ${process.env.SENDGRID_WEBHOOK_PUBLIC_KEY ? '✓ Set' : '✗ Missing (newsletter webhook will reject)'}`);
-  console.log(`  NEWSLETTER_API_SECRET: ${process.env.NEWSLETTER_API_SECRET ? '✓ Set' : '✗ Missing (POST /api/newsletter/send will fail)'}`);
-  console.log(`  WEEKLY_CONTENT_INGEST_SECRET: ${process.env.WEEKLY_CONTENT_INGEST_SECRET ? '✓ Set' : '✗ Missing (ingest will fail)'}`);
-  console.log(`  REELS_CODE_SECRET: ${process.env.REELS_CODE_SECRET ? '✓ Set' : '✗ Missing (reels publish/code will fail)'}`);
+console.log(`  NEWSLETTER_API_SECRET: ${process.env.NEWSLETTER_API_SECRET ? '✓ Set' : '✗ Missing (POST /api/newsletter/send will fail)'}`);
+console.log(`  WEEKLY_CONTENT_INGEST_SECRET: ${process.env.WEEKLY_CONTENT_INGEST_SECRET ? '✓ Set' : '✗ Missing (ingest will fail)'}`);
 console.log(`  ENABLE_RESOLVER_CRON: ${process.env.ENABLE_RESOLVER_CRON === 'true' ? '✓ On' : 'off'}`);
 console.log(`  ENABLE_CALENDAR_CRON: ${process.env.ENABLE_CALENDAR_CRON === 'true' ? '✓ On' : 'off'}`);
 
 // Routes
 import analyzeDataRoute from './routes/analyzeData.js';
 import analyzeGuestRoute from './routes/analyzeGuest.js';
+import levelsRoute from './routes/levels.js';
 import historyRoute from './routes/history.js';
 import userRoute from './routes/user.js';
 import marketDataRoute from './routes/marketData.js';
@@ -62,9 +62,10 @@ import testAlertRoute from './routes/test-alert.js';
 import { internalWeeklyBriefRoute, publicWeeklyBriefRoute } from './routes/weeklyBrief.js';
 import { internalDailyBriefRoute, publicDailyBriefRoute } from './routes/dailyBrief.js';
 import newsletterRoute from './routes/newsletter.js';
-import reelsRoute from './routes/reels.js';
 import { startResolverSchedule } from './lib/resolverSchedule.js';
 import { startCalendarSchedule } from './lib/calendarSchedule.js';
+import { startBriefQaSchedule } from './lib/briefQaLive.js';
+import { briefQaAdminRoute, referenceNotesRoute } from './routes/briefQaAdmin.js';
 
 const app = new Hono();
 
@@ -98,7 +99,7 @@ app.use('*', cors({
     return corsOrigins.includes(origin) ? origin : null;
   },
   credentials: true,
-  allowHeaders: ['Content-Type', 'Authorization', 'x-reels-code', 'x-reels-owner-secret'],
+  allowHeaders: ['Content-Type', 'Authorization'],
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
 }));
 
@@ -124,6 +125,7 @@ app.get('/health', (c) => {
 // API Routes
 app.route('/api/analyze-data', analyzeDataRoute);
 app.route('/api/analyze-guest', analyzeGuestRoute);
+app.route('/api/levels', levelsRoute);
 app.route('/api/analyses', historyRoute);
 app.route('/api/user', userRoute);
 app.route('/api/market-data', marketDataRoute);
@@ -139,9 +141,10 @@ app.route('/api/test-alert', testAlertRoute);
 app.route('/api/internal/weekly-brief', internalWeeklyBriefRoute);
 app.route('/api/weekly-brief', publicWeeklyBriefRoute);
 app.route('/api/internal/daily-brief', internalDailyBriefRoute);
+app.route('/api/internal/reference-notes', referenceNotesRoute);
+app.route('/api/internal/brief-qa', briefQaAdminRoute);
 app.route('/api/daily-brief', publicDailyBriefRoute);
 app.route('/api/newsletter', newsletterRoute);
-app.route('/api/reels', reelsRoute);
 
 // 404 handler
 app.notFound((c) => {
@@ -210,5 +213,6 @@ serve({
 
 startResolverSchedule();
 startCalendarSchedule();
+startBriefQaSchedule();
 
 export default app;

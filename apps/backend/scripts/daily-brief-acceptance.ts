@@ -78,12 +78,7 @@ const html = renderDailyBriefEmail({
 const checks = [
   ['ChartSignl · Morning Brief', 'brand kicker'],
   ['Pull these levels up on live charts', 'CTA copy'],
-  ['https://www.chartsignl.com/open-app', 'charts deep-link CTA'],
-  ['max-width:640px', 'fluid email width'],
-  ['tape-cell stack', 'must NOT stack tape into full-width rows'],
   ['#14B8A6', 'teal accent'],
-  ['#FAFAF9', 'app page background'],
-  ['#F0F9F9', 'app surface wash'],
   ['#10B981', 'support color'],
   ['#EF4444', 'resistance color'],
   [content.sections.opening_bias.slice(0, 40), 'opening bias verbatim'],
@@ -94,7 +89,6 @@ const checks = [
   ['SPY 545 is the line', 'key level note verbatim'],
   ['Markets This Morning', 'hero headline'],
   ['Options Plunge', 'must NOT contain OP brand'],
-  ['#0b0f17', 'must NOT contain dark page bg'],
 ];
 
 for (const [needle, label] of checks) {

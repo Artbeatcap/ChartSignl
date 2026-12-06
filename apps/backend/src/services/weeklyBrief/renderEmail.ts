@@ -1,21 +1,12 @@
 import type { WeeklyBrand, WeeklyContent } from './types.js';
-import {
-  CHARTSIGNL_BRAND,
-  EMAIL_BORDER,
-  EMAIL_INK,
-  EMAIL_MUTED,
-  EMAIL_PAGE_BG,
-  EMAIL_SURFACE,
-} from './brand.js';
-import { EMAIL_FONT, emailClientCss } from '../briefShared/emailCss.js';
-import {
-  analyzeHref,
-  clipPreheader,
-  displayCompanyName,
-  signedPercent,
-  weekAheadSpan,
-} from '../briefShared/emailText.js';
-import { sanitizeAiField, sanitizeDailySections } from '../../lib/briefSanitize.js';
+import { CHARTSIGNL_BRAND } from './brand.js';
+
+export interface LevelScorecardView {
+  met: number;
+  failed: number;
+  expired: number;
+  calls: string[];
+}
 
 export interface RenderEmailOptions {
   content: WeeklyContent;
@@ -23,13 +14,15 @@ export interface RenderEmailOptions {
   preheader?: string;
   unsubscribeUrl: string;
   preferencesUrl?: string;
+  /** This week's own level calls. Omitted when there is nothing to grade. */
+  levelScorecard?: LevelScorecardView | null;
 }
 
 function pctColor(pct: number | null, brand: WeeklyBrand): string {
-  if (pct === null) return EMAIL_MUTED;
+  if (pct === null) return '#9fb0c9';
   if (pct < 0) return brand.resistance;
   if (pct > 0) return brand.support;
-  return EMAIL_MUTED;
+  return '#9fb0c9';
 }
 
 function formatPct(pct: number | null): string {
@@ -59,37 +52,28 @@ function escapeHtml(text: string): string {
 function renderTape(content: WeeklyContent, brand: WeeklyBrand): string {
   if (!content.tape?.length) return '';
 
-  const cells = content.tape.map((t) => {
-    const color = pctColor(t.pct, brand);
-    const change = t.pct === null
-      ? ''
-      : `<div class="tape-pct" style="font-size:13px;font-weight:700;margin-top:2px;color:${color};">${formatPct(t.pct)}</div>`;
-    const symbol = escapeHtml(t.symbol);
-    return `
-                <td class="tape-cell" width="50%" valign="top" style="padding:6px;font-family:${EMAIL_FONT};">
-                  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${EMAIL_SURFACE};border:1px solid ${EMAIL_BORDER};border-radius:10px;">
-                    <tr>
-                      <td style="padding:12px 14px;">
-                        <div class="tape-sym" style="font-size:12px;font-weight:700;color:${EMAIL_MUTED};letter-spacing:0.06em;"><a href="${analyzeHref(t.symbol)}" style="color:${EMAIL_MUTED};text-decoration:none;">${symbol}</a></div>
-                        <div class="tape-price" style="font-size:18px;font-weight:800;color:${EMAIL_INK};margin-top:2px;">${escapeHtml(t.price)}</div>
-                        ${change}
-                      </td>
-                    </tr>
-                  </table>
+  const cellWidth = Math.floor(100 / content.tape.length);
+  const cells = content.tape
+    .map((t, i) => {
+      const borderLeft = i === 0 ? 'none' : '1px solid #1e2d49';
+      const color = pctColor(t.pct, brand);
+      return `
+                <td class="tape-cell stack" align="center" width="${cellWidth}%" style="padding:14px 8px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-left:${borderLeft};">
+                  <div style="font-size:12px;font-weight:700;color:#9fb0c9;letter-spacing:0.06em;">${escapeHtml(t.symbol)}</div>
+                  <div style="font-size:17px;font-weight:800;color:#ffffff;margin-top:3px;">${escapeHtml(t.price)}</div>
+                  <div style="font-size:13px;font-weight:700;margin-top:2px;color:${color};">${formatPct(t.pct)}</div>
                 </td>`;
-  });
-  const rows: string[] = [];
-  for (let i = 0; i < cells.length; i += 2) {
-    rows.push(`<tr>${cells[i]}${cells[i + 1] ?? '<td width="50%"></td>'}</tr>`);
-  }
+    })
+    .join('');
 
   return `
         <tr>
-          <td class="tape-wrap" style="background:#ffffff;padding:8px 16px 18px 16px;">
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-              ${rows.join('')}
+          <td style="background:#0b1220;padding:0 16px 22px 16px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#111c30;border:1px solid #1e2d49;border-radius:12px;">
+              <tr>${cells}
+              </tr>
             </table>
-            <div style="font-size:11px;color:${EMAIL_MUTED};text-align:center;padding-top:6px;font-family:${EMAIL_FONT};">Weekly change · Mon→Fri close</div>
+            <div style="font-size:11px;color:#5d6b82;text-align:center;padding-top:8px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">Weekly change · Mon→Fri close</div>
           </td>
         </tr>`;
 }
@@ -107,7 +91,7 @@ function renderSectors(content: WeeklyContent, brand: WeeklyBrand): string {
                       <span class="sector-name" style="font-weight:600;color:#1a2230;">${escapeHtml(s.name)}</span>
                       <span style="color:#9aa6b5;font-size:12px;"> · ${escapeHtml(s.etf)}</span>
                     </td>
-                    <td align="right" width="72">
+                    <td align="right" width="120">
                       <span style="display:inline-block;min-width:64px;text-align:right;font-size:14px;font-weight:700;color:${sectorPctColor(s.pct, brand)};">${formatPct(s.pct)}</span>
                     </td>
                   </tr></table>
@@ -135,10 +119,8 @@ function renderMovers(content: WeeklyContent, brand: WeeklyBrand): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:10px;background:#fafbfc;border:1px solid #eef1f6;border-radius:10px;">
               <tr>
                 <td style="padding:13px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                  <a href="${analyzeHref(m.ticker)}" style="font-size:15px;font-weight:800;color:#0b1220;text-decoration:none;">$${escapeHtml(m.ticker)}</a>
+                  <span style="font-size:15px;font-weight:800;color:#0b1220;">$${escapeHtml(m.ticker)}</span>
                   <span style="font-size:14px;font-weight:700;margin-left:8px;color:${moverDirColor(m.dir, brand)};">${escapeHtml(m.pct)}</span>
-                  ${m.windowLabel ? `<span style="display:inline-block;font-size:10px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;padding:2px 6px;border-radius:4px;background:#F5F5F4;color:#78716C;margin-left:8px;">${escapeHtml(m.windowLabel)}</span>` : ''}
-                  ${m.companyName ? `<span style="font-size:13px;color:#78716C;margin-left:8px;">${escapeHtml(displayCompanyName(m.companyName))}</span>` : ''}
                   ${m.why ? `<div style="font-size:14px;line-height:1.5;color:#4a586b;margin-top:5px;">${escapeHtml(m.why)}</div>` : ''}
                 </td>
               </tr>
@@ -161,18 +143,18 @@ function renderLevels(content: WeeklyContent, brand: WeeklyBrand): string {
   const levelCards = Object.entries(content.levels)
     .map(
       ([sym, d]) => `
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:10px;background:${EMAIL_SURFACE};border:1px solid ${EMAIL_BORDER};border-radius:10px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:10px;background:#0b1220;border-radius:10px;">
               <tr>
                 <td style="padding:14px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                  <div style="font-size:13px;font-weight:800;color:${brand.accent};letter-spacing:0.06em;margin-bottom:8px;"><a href="${analyzeHref(sym)}" style="color:${brand.accent};text-decoration:none;">${escapeHtml(sym.toUpperCase())}</a>${d.pivot ? ` · pivot ${escapeHtml(d.pivot)}` : ''}</div>
+                  <div style="font-size:13px;font-weight:800;color:${brand.accent};letter-spacing:0.06em;margin-bottom:8px;">${escapeHtml(sym.toUpperCase())}${d.pivot ? ` · pivot ${escapeHtml(d.pivot)}` : ''}</div>
                   <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-                    <td class="level-col" width="50%" style="vertical-align:top;padding-right:8px;">
-                      <div style="font-size:11px;color:${EMAIL_MUTED};text-transform:uppercase;letter-spacing:0.08em;">Support</div>
-                      <div style="font-size:14px;color:${brand.support};font-weight:600;margin-top:3px;">${escapeHtml(d.support)}${d.support2 ? `<br>${escapeHtml(d.support2)}` : ''}</div>
+                    <td width="50%" style="vertical-align:top;">
+                      <div style="font-size:11px;color:#7b8aa3;text-transform:uppercase;letter-spacing:0.08em;">Support</div>
+                      <div style="font-size:14px;color:${brand.support};font-weight:600;margin-top:3px;">${escapeHtml(d.support)}${d.support2 ? ` &nbsp;·&nbsp; ${escapeHtml(d.support2)}` : ''}</div>
                     </td>
-                    <td class="level-col" width="50%" style="vertical-align:top;">
-                      <div style="font-size:11px;color:${EMAIL_MUTED};text-transform:uppercase;letter-spacing:0.08em;">Resistance</div>
-                      <div style="font-size:14px;color:${brand.resistance};font-weight:600;margin-top:3px;">${escapeHtml(d.resistance)}${d.resistance2 ? `<br>${escapeHtml(d.resistance2)}` : ''}</div>
+                    <td width="50%" style="vertical-align:top;">
+                      <div style="font-size:11px;color:#7b8aa3;text-transform:uppercase;letter-spacing:0.08em;">Resistance</div>
+                      <div style="font-size:14px;color:${brand.resistance};font-weight:600;margin-top:3px;">${escapeHtml(d.resistance)}${d.resistance2 ? ` &nbsp;·&nbsp; ${escapeHtml(d.resistance2)}` : ''}</div>
                     </td>
                   </tr></table>
                 </td>
@@ -195,64 +177,68 @@ function renderLevels(content: WeeklyContent, brand: WeeklyBrand): string {
         </tr>`;
 }
 
-function renderBulletRows(
-  bullets: WeeklyContent['week_ahead_bullets'],
-  brand: WeeklyBrand,
-  emptyWhy = ''
-): string {
-  return (bullets || [])
-    .map((b) => {
-      const why = b.why?.trim() || emptyWhy;
-      return `
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
-              <tr>
-                <td class="date-cell" width="72" style="vertical-align:top;padding-right:10px;font-family:${EMAIL_FONT};">
-                  <span style="display:inline-block;background:#e6faf7;color:${brand.accentLight};font-size:11px;font-weight:700;padding:4px 8px;border-radius:6px;white-space:nowrap;">${escapeHtml(b.date)}</span>
-                </td>
-                <td class="event-cell" style="vertical-align:top;font-size:14px;line-height:1.5;color:#2a3645;font-family:${EMAIL_FONT};">
-                  <strong style="color:#0b1220;">${escapeHtml(b.event)}</strong>${why ? ` — <span style="color:#5a6b80;">${escapeHtml(why)}</span>` : ''}
-                </td>
-              </tr>
-            </table>`;
-    })
-    .join('');
-}
-
 function renderWeekAhead(content: WeeklyContent, brand: WeeklyBrand): string {
   const hasBullets = content.week_ahead_bullets?.length;
   const hasHtml = content.sections.week_ahead_html;
-  const earnings = content.earnings_bullets || [];
-  if (!hasBullets && !hasHtml && !earnings.length) return '';
+  if (!hasBullets && !hasHtml) return '';
 
   const htmlBlock = hasHtml
-    ? `<div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.62;color:#44403C;margin-bottom:12px;">${content.sections.week_ahead_html}</div>`
+    ? `<div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin-bottom:12px;">${content.sections.week_ahead_html}</div>`
     : '';
 
-  const earningsBlock = earnings.length
-    ? `<div style="font-size:12px;color:#7b8aa3;text-transform:uppercase;letter-spacing:0.08em;margin:16px 0 8px;font-family:${EMAIL_FONT};">Earnings on deck</div>${renderBulletRows(earnings, brand, 'Time TBA')}`
-    : '';
+  const bullets = (content.week_ahead_bullets || [])
+    .map(
+      (b) => `
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
+              <tr>
+                <td width="64" style="vertical-align:top;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+                  <span style="display:inline-block;background:#e6faf7;color:${brand.accentLight};font-size:11px;font-weight:700;padding:4px 8px;border-radius:6px;">${escapeHtml(b.date)}</span>
+                </td>
+                <td style="vertical-align:top;font-size:14px;line-height:1.5;color:#2a3645;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+                  <strong style="color:#0b1220;">${escapeHtml(b.event)}</strong>${b.why ? ` — <span style="color:#5a6b80;">${escapeHtml(b.why)}</span>` : ''}
+                </td>
+              </tr>
+            </table>`
+    )
+    .join('');
 
   return `
         <tr>
           <td class="px" style="padding-top:28px;">
             <div class="sec-title" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-bottom:2px solid #eef1f6;padding-bottom:8px;margin-bottom:14px;">The Week Ahead</div>
             ${htmlBlock}
-            ${renderBulletRows(content.week_ahead_bullets, brand)}
-            ${earningsBlock}
+            ${bullets}
           </td>
         </tr>`;
 }
 
-export function buildPreheader(content: WeeklyContent, maxLen = 90): string {
-  return clipPreheader(sanitizeAiField(content.sections.major_driver || ''), maxLen);
+function renderScorecard(card: LevelScorecardView | null | undefined): string {
+  if (!card || card.met + card.failed + card.expired === 0) return '';
+  const calls = card.calls
+    .map(
+      (line) => `
+            <div style="font-size:15px;line-height:1.55;color:#1f2733;margin-top:6px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${escapeHtml(line)}</div>`
+    )
+    .join('');
+  return `
+        <tr>
+          <td class="px" style="padding-top:28px;">
+            <div class="sec-title" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-bottom:2px solid #eef1f6;padding-bottom:8px;margin-bottom:14px;">This week's levels: scorecard</div>
+            <div style="font-size:15px;line-height:1.55;color:#1f2733;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${card.met} met · ${card.failed} failed · ${card.expired} expired</div>
+            ${calls}
+          </td>
+        </tr>`;
+}
+
+export function buildPreheader(content: WeeklyContent, maxLen = 120): string {
+  const text = content.sections.major_driver || '';
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1).trim()}…`;
 }
 
 export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
   const brand = options.brand ?? CHARTSIGNL_BRAND;
-  const content: WeeklyContent = {
-    ...options.content,
-    sections: sanitizeDailySections(options.content.sections),
-  };
+  const content = options.content;
   const preheader = options.preheader ?? buildPreheader(content);
   const preferencesUrl = options.preferencesUrl ?? brand.appUrl;
 
@@ -277,7 +263,7 @@ export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
         <tr>
           <td class="px" style="padding-top:26px;">
             <div class="sec-title" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-bottom:2px solid #eef1f6;padding-bottom:8px;margin-bottom:14px;">Last Week in Review</div>
-            <div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.62;color:#44403C;">${content.sections.week_in_review_html}</div>
+            <div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${content.sections.week_in_review_html}</div>
           </td>
         </tr>`
     : '';
@@ -310,26 +296,45 @@ export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="x-apple-disable-message-reformatting">
   <title>${escapeHtml(brand.name)} — Weekly Brief — ${escapeHtml(content.week_label)}</title>
-  <style>${emailClientCss(brand)}
+  <style>
+    body { margin:0; padding:0; background:#0b0f17; -webkit-text-size-adjust:100%; -ms-text-size-adjust:100%; }
+    table { border-collapse:collapse; }
+    img { border:0; line-height:100%; outline:none; text-decoration:none; }
+    a { color:${brand.accentLight}; text-decoration:none; }
+    .px { padding-left:28px; padding-right:28px; }
+    .h1 { font-size:26px; line-height:1.2; font-weight:800; letter-spacing:-0.02em; }
+    .kicker { font-size:11px; letter-spacing:0.18em; text-transform:uppercase; font-weight:700; }
+    .sec-title { font-size:13px; letter-spacing:0.14em; text-transform:uppercase; font-weight:700; color:#7b8aa3; }
+    .body-text { font-size:16px; line-height:1.62; color:#1f2733; }
+    .body-text p { margin:0 0 14px 0; }
+    .body-text strong { color:#0b1220; }
+    .muted { color:#8a97a8; font-size:13px; line-height:1.5; }
+    @media only screen and (max-width:620px) {
+      .px { padding-left:18px !important; padding-right:18px !important; }
+      .h1 { font-size:22px !important; }
+      .stack { display:block !important; width:100% !important; }
+      .tape-cell { padding:10px 8px !important; }
+      .sector-name { font-size:13px !important; }
+    }
   </style>
 </head>
-<body style="margin:0;padding:0;background:${EMAIL_PAGE_BG};">
+<body style="margin:0;padding:0;background:#0b0f17;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;height:0;width:0;">
     ${escapeHtml(preheader)}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
   </div>
 
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${EMAIL_PAGE_BG};">
-    <tr><td class="email-shell" align="center" style="padding:24px 8px;">
-      <table class="email-wrap" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff;border:1px solid ${EMAIL_BORDER};border-radius:16px;overflow:hidden;font-family:${EMAIL_FONT};">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#0b0f17;">
+    <tr><td align="center" style="padding:24px 12px;">
+      <table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:640px;max-width:640px;background:#ffffff;border-radius:16px;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
 
         <tr>
-          <td class="header-pad" style="background:${brand.headerGradientStart};background-image:linear-gradient(180deg,${brand.headerGradientStart} 0%,${brand.headerGradientEnd} 100%);padding:30px 28px 24px 28px;border-bottom:1px solid ${EMAIL_BORDER};">
+          <td style="background:${brand.headerGradientStart};background-image:linear-gradient(135deg,${brand.headerGradientStart} 0%,${brand.headerGradientEnd} 100%);padding:30px 28px 24px 28px;">
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
               <tr>
                 <td align="left" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   <div class="kicker" style="color:${brand.accent};">${escapeHtml(brand.name)} · Weekly Brief</div>
-                  <div class="h1" style="color:${EMAIL_INK};margin-top:8px;">The Week in Markets</div>
-                  <div class="muted" style="color:${EMAIL_MUTED};margin-top:6px;font-size:13px;">${escapeHtml(content.week_label)}</div>
+                  <div class="h1" style="color:#ffffff;margin-top:8px;">The Week in Markets</div>
+                  <div class="muted" style="color:#9fb0c9;margin-top:6px;font-size:13px;">${escapeHtml(content.week_label)}</div>
                 </td>
               </tr>
             </table>
@@ -338,6 +343,7 @@ export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
 
         ${renderTape(content, brand)}
         ${majorDriver}
+        ${renderScorecard(options.levelScorecard)}
         ${weekInReview}
         ${renderSectors(content, brand)}
         ${renderMovers(content, brand)}
@@ -347,10 +353,10 @@ export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
 
         <tr>
           <td class="px" style="padding-top:30px;padding-bottom:6px;" align="center">
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+            <table role="presentation" cellpadding="0" cellspacing="0">
               <tr>
                 <td align="center" style="border-radius:10px;background:${brand.cta};">
-                  <a class="cta-btn" href="${escapeHtml(brand.chartsUrl || brand.appUrl)}" style="display:inline-block;padding:14px 22px;font-family:${EMAIL_FONT};font-size:15px;font-weight:700;color:#ffffff;border-radius:10px;line-height:1.3;text-align:center;">Pull these levels up on live charts →</a>
+                  <a href="${escapeHtml(brand.appUrl)}" style="display:inline-block;padding:14px 30px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#ffffff;border-radius:10px;">Pull these levels up on live charts →</a>
                 </td>
               </tr>
             </table>
@@ -367,7 +373,7 @@ export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
         </tr>
 
         <tr>
-          <td class="footer-pad" style="padding:22px 28px 30px 28px;border-top:1px solid #eef1f6;">
+          <td style="padding:22px 28px 30px 28px;border-top:1px solid #eef1f6;margin-top:10px;">
             <div style="font-size:13px;color:#8a97a8;text-align:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
               <strong style="color:#5a6b80;">${escapeHtml(brand.name)}</strong><br>
               <a href="${escapeHtml(preferencesUrl)}" style="color:#8a97a8;text-decoration:underline;">Email preferences</a> &nbsp;·&nbsp;
@@ -384,12 +390,5 @@ export function renderWeeklyBriefEmail(options: RenderEmailOptions): string {
 }
 
 export function buildSubject(content: WeeklyContent): string {
-  const ahead = weekAheadSpan(content.week_label);
-  const qqq = content.tape?.find((row) => row.symbol.toUpperCase() === 'QQQ');
-  const tech = content.sectors?.find((row) => row.etf.toUpperCase() === 'XLK');
-  const bits: string[] = [];
-  if (qqq?.pct != null) bits.push(`QQQ ${signedPercent(qqq.pct)}`);
-  if (tech) bits.push(`tech ${signedPercent(tech.pct)}`);
-  const head = ahead ? `Week ahead ${ahead}` : content.week_label;
-  return bits.length ? `${head}: ${bits.join(', ')}` : head;
+  return `ChartSignl Weekly — ${content.week_label}`;
 }

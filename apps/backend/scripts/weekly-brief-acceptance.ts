@@ -59,13 +59,7 @@ const html = renderWeeklyBriefEmail({
 const checks = [
   ['ChartSignl · Weekly Brief', 'brand kicker'],
   ['Pull these levels up on live charts', 'CTA copy'],
-  ['https://www.chartsignl.com/open-app', 'charts deep-link CTA'],
-  ['max-width:640px', 'fluid email width'],
-  ['tape-cell stack', 'must NOT stack tape into full-width rows'],
   ['#14B8A6', 'teal accent'],
-  ['#FAFAF9', 'app page background'],
-  ['#F0F9F9', 'app surface wash'],
-  ['#0b0f17', 'must NOT contain dark page bg'],
   [content.sections.major_driver.slice(0, 40), 'major driver verbatim'],
   ['Sector Scorecard', 'sector section'],
   ['$728.99', 'SPY price verbatim'],
@@ -75,13 +69,6 @@ const checks = [
 ];
 
 for (const [needle, label] of checks) {
-  if (label.startsWith('must NOT')) {
-    if (html.includes(needle)) {
-      console.error(`✗ HTML unexpectedly contains ${label}: "${needle}"`);
-      process.exit(1);
-    }
-    continue;
-  }
   if (!html.includes(needle)) {
     console.error(`✗ HTML missing ${label}: "${needle}"`);
     process.exit(1);

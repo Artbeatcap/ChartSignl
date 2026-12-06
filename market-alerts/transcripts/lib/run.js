@@ -78,7 +78,11 @@ export function providerOrder(primary) {
 export function providerRequestUrl(providerName, videoUrl) {
   const provider = PROVIDERS[providerName];
   if (!provider) throw new Error(`unknown transcript provider ${providerName}`);
-  const query = Object.entries(provider.query(videoUrl))
+  const params = provider.query(videoUrl);
+  if (providerName === 'supadata' && params.mode !== 'native') {
+    throw new Error(`refusing Supadata mode ${params.mode || '(empty)'}`);
+  }
+  const query = Object.entries(params)
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
     .join('&');
   return `${provider.url}?${query}`;
@@ -293,14 +297,22 @@ export function interpretProviderHttp({ provider, statusCode, body, headers }) {
     const parsed = Number(heads['x-billable-requests']);
     credits = Number.isFinite(parsed) ? parsed : 0;
   }
+  const overspend = name === 'supadata' && credits > 1;
   if (status === 202) {
-    return { ok: false, credits, error: 'supadata HTTP 202 jobId; native transcript was not returned inline', text: '' };
+    return {
+      ok: false,
+      credits,
+      overspend,
+      error: overspend ? 'SUPADATA OVERSPEND' : 'supadata HTTP 202 jobId; native transcript was not returned inline',
+      text: '',
+    };
   }
   if (status !== 200) {
     return {
       ok: false,
       credits: name === 'supadata' ? credits : 0,
-      error: `HTTP ${status || 'error'} ${bodyPreview(body)}`.trim(),
+      overspend,
+      error: overspend ? 'SUPADATA OVERSPEND' : `HTTP ${status || 'error'} ${bodyPreview(body)}`.trim(),
       text: '',
     };
   }
@@ -312,13 +324,19 @@ export function interpretProviderHttp({ provider, statusCode, body, headers }) {
   }
   const text = providerJsonToPlainText(payload);
   if (!String(text || '').trim()) {
-    return { ok: false, credits, error: 'empty transcript', text: '' };
+    return {
+      ok: false,
+      credits,
+      overspend,
+      error: overspend ? 'SUPADATA OVERSPEND' : 'empty transcript',
+      text: '',
+    };
   }
   if (name === 'transcriptapi') credits = 1;
   const durationSeconds = name === 'transcriptapi' && payload && payload.length_seconds != null
     ? Number(payload.length_seconds)
     : null;
-  return { ok: true, credits, error: null, text, durationSeconds };
+  return { ok: true, credits, overspend, error: null, text, durationSeconds };
 }
 
 export function creditWarningNeeded({ creditsUsed, limit = 100, alreadyWarned }) {
@@ -369,13 +387,34 @@ export function dropAlreadyNotified(items, notifiedIds) {
   return (items || []).filter((item) => item && !notified.has(item.itemId));
 }
 
+export function personLedgerQuery(slug, itemIds) {
+  const ids = (itemIds || []).filter(Boolean);
+  const idFilter = ids.length ? `and item_id in (${sqlIdentList(ids)})` : 'and false';
+  return `select
+  coalesce((
+    select json_agg(item_id) from transcripts
+    where slug = ${sqlLiteral(slug)}
+      and (
+        status in ('saved', 'skipped_cap', 'no_native_captions')
+        or error = 'SUPADATA OVERSPEND'
+      )
+      ${idFilter}
+  ), '[]'::json) as saved_ids,
+  coalesce((
+    select count(*)::int from transcripts
+    where slug = ${sqlLiteral(slug)}
+      and status = 'saved'
+      and published_at >= now() - interval '7 days'
+  ), 0) as recent_saved;`;
+}
+
 export function savedIdsQuery(slug, itemIds) {
   const ids = (itemIds || []).filter(Boolean);
   if (!ids.length) return null;
   return `select coalesce(json_agg(item_id), '[]'::json) as saved_ids
 from transcripts
 where slug = ${sqlLiteral(slug)}
-  and status = 'saved'
+  and (status = 'saved' or error = 'SUPADATA OVERSPEND')
   and item_id in (${sqlIdentList(ids)});`;
 }
 
@@ -515,6 +554,15 @@ export function interpretVideosList(body) {
   return { ok: true, ...classified };
 }
 
+export function isNoNativeCaptions({ provider, statusCode, body } = {}) {
+  if (String(provider || '') !== 'supadata') return false;
+  const status = Number(statusCode || 0);
+  if (status === 429 || status === 401 || status === 403) return false;
+  const blob = typeof body === 'string' ? body : JSON.stringify(body || {});
+  if (status === 206) return true;
+  return /transcript-unavailable/i.test(blob);
+}
+
 export function applyProviderResult(item, { which, provider, statusCode, body, headers }) {
   const interpreted = interpretProviderHttp({ provider, statusCode, body, headers });
   const attempts = [
@@ -531,6 +579,47 @@ export function applyProviderResult(item, { which, provider, statusCode, body, h
       method: which,
       durationSeconds: item.durationSeconds || interpreted.durationSeconds || null,
       needsAnother: false,
+      overspend: interpreted.overspend === true,
+    };
+  }
+  if (interpreted.overspend) {
+    return {
+      ...item,
+      attempts,
+      credits,
+      text: '',
+      needsAnother: false,
+      status: 'failed',
+      persist: true,
+      decided: true,
+      overspend: true,
+      error: 'SUPADATA OVERSPEND',
+    };
+  }
+  if (item && item.nativeOnly && isNoNativeCaptions({ provider, statusCode, body })) {
+    return {
+      ...item,
+      attempts,
+      credits,
+      text: '',
+      needsAnother: false,
+      status: 'no_native_captions',
+      persist: true,
+      decided: true,
+      error: 'no_native_captions',
+    };
+  }
+  if (item && item.nativeOnly) {
+    return {
+      ...item,
+      attempts,
+      credits,
+      text: '',
+      needsAnother: false,
+      status: 'failed',
+      persist: true,
+      decided: true,
+      error: formatAttempts(attempts),
     };
   }
   return { ...item, attempts, credits, needsAnother: true, lastError: interpreted.error };
@@ -571,10 +660,21 @@ export function applyYtDlp(item, { ok, text, error }) {
 }
 
 export function prepareSave(item) {
-  if (item.status === 'failed' || item.status === 'waiting' || item.status === 'skipped') {
+  if (item.status === 'failed' || item.status === 'waiting' || item.status === 'skipped' || item.status === 'skipped_cap' || item.status === 'no_native_captions') {
     return { ...item, persist: item.persist !== false && item.status !== 'skipped' };
   }
   const chars = transcriptCharCount(item.text);
+  if (formatDateEt(item.publishedAt) === 'unknown-date') {
+    const error = 'missing publish date';
+    return {
+      ...item,
+      status: 'failed',
+      persist: true,
+      chars,
+      error,
+      attempts: [...(item.attempts || []), { method: item.method || 'publish_date', error }],
+    };
+  }
   if (!String(item.text || '').trim()) {
     const attempts = item.attempts || [];
     return {
@@ -652,20 +752,29 @@ export function documentMultipart({ name, folderId, body, boundary }) {
   ].join('\r\n');
 }
 
-export function publishInstantFromWatch(html) {
-  const match = String(html || '').match(/"publishDate":\{"simpleText":"([A-Za-z]{3,9}) (\d{1,2}), (\d{4})"\}/);
-  if (!match) return null;
+function watchDateFromParts(monthName, day, year) {
   const months = {
     jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
     jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
   };
-  const month = months[match[1].slice(0, 3).toLowerCase()];
-  const day = Number(match[2]);
-  const year = Number(match[3]);
-  if (!month || day < 1 || day > 31 || year < 2000) return null;
-  const mm = String(month).padStart(2, '0');
-  const dd = String(day).padStart(2, '0');
-  return `${year}-${mm}-${dd}T17:00:00.000Z`;
+  const month = months[String(monthName || '').slice(0, 3).toLowerCase()];
+  const dd = Number(day);
+  const yyyy = Number(year);
+  if (!month || dd < 1 || dd > 31 || yyyy < 2000) return null;
+  return `${yyyy}-${String(month).padStart(2, '0')}-${String(dd).padStart(2, '0')}T17:00:00.000Z`;
+}
+
+export function publishInstantFromWatch(html) {
+  const page = String(html || '');
+  const labeled = page.match(/"publishDate":\{"simpleText":"(?:[A-Za-z]+ )*([A-Za-z]{3,9}) (\d{1,2}), (\d{4})"\}/);
+  if (labeled) return watchDateFromParts(labeled[1], labeled[2], labeled[3]);
+  const iso = page.match(/"(?:uploadDate|datePublished|publishDate)":"(\d{4})-(\d{2})-(\d{2})/);
+  if (!iso) return null;
+  const year = Number(iso[1]);
+  const month = Number(iso[2]);
+  const day = Number(iso[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 2000) return null;
+  return `${iso[1]}-${iso[2]}-${iso[3]}T17:00:00.000Z`;
 }
 
 export function parseDiscoveryLines(stdout) {
@@ -751,18 +860,24 @@ export function toOutcome(item) {
     attempts: (item.attempts || []).filter((attempt) => attempt && attempt.error),
     source: item.slug,
     noticeOnce: item.noticeOnce === true,
+    overspend: item.overspend === true,
   };
 }
 
 export function summarizeRun({ outcomes = [], sourceFailures = [], limit = 100 } = {}) {
   const transcriptApiSkipped = (outcomes || []).some((row) => row && row.transcriptApiSkipped);
-  const rows = (outcomes || []).filter((row) => row && row.status && row.status !== 'skipped');
+  const all = (outcomes || []).filter((row) => row && row.status);
+  const capped = all.filter((row) => row.status === 'skipped_cap');
+  const noNative = all.filter((row) => row.status === 'no_native_captions');
+  const rows = all.filter((row) => row.status !== 'skipped' && row.status !== 'skipped_cap');
   const saved = rows.filter((row) => row.status === 'saved').length;
   const waiting = rows.filter((row) => row.status === 'waiting').length;
   const failedRows = rows.filter((row) => row.status === 'failed');
+  const overspendRows = all.filter((row) => row.overspend);
+  const reportedFailures = failedRows.filter((row) => !row.overspend);
   const failures = [
     ...(sourceFailures || []),
-    ...failedRows.map((row) => (row.noticeOnce
+    ...reportedFailures.map((row) => (row.noticeOnce
       ? { source: row.slug, title: row.error, attempts: [] }
       : {
         source: row.slug,
@@ -785,6 +900,10 @@ export function summarizeRun({ outcomes = [], sourceFailures = [], limit = 100 }
     dm: failures.length ? formatFailureDm(failures) : '',
     transcriptApiSkipped,
     transcriptApiNote: transcriptApiSkipped ? TRANSCRIPTAPI_SKIPPED : '',
+    hasOverspend: overspendRows.length > 0,
+    overspendDm: overspendRows.length ? 'SUPADATA OVERSPEND' : '',
+    skippedCapNote: capped.length ? `skipped_cap: ${capped.map((row) => row.itemId).join(', ')}` : '',
+    noNativeNote: noNative.length ? `no_native_captions: ${noNative.map((row) => row.itemId).join(', ')}` : '',
     limit: Number(limit) || 100,
   };
 }

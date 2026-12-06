@@ -10,6 +10,8 @@ import {
 import { EMAIL_FONT, emailClientCss } from '../briefShared/emailCss.js';
 import { analyzeHref, clipPreheader, displayCompanyName } from '../briefShared/emailText.js';
 import { sanitizeAiField, sanitizeDailySections } from '../../lib/briefSanitize.js';
+import { NO_CATALYST, calendarLabel, cleanHeadlines, clipSummary, explainableMovers, hideIsoDates, hideIsoDatesInHtml, repairCard, replaceForbidden } from '../../lib/briefReason.js';
+import { asOfIso } from '../../lib/briefRenderQa.js';
 import type { CalendarRow } from '../../lib/weekAhead.js';
 
 export interface RenderEmailOptions {
@@ -20,6 +22,10 @@ export interface RenderEmailOptions {
   preferencesUrl?: string;
   /** Structured calendar rows. Empty/omitted → section is skipped. */
   calendar?: CalendarRow[];
+  /** Graded calls from the previous brief. Omitted when empty. */
+  priorLevels?: string[];
+  /** Names the window the four tape cells share. */
+  tapeCaption?: string;
 }
 
 function pctColor(pct: number | null, brand: DailyBrand): string {
@@ -49,8 +55,13 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function renderTape(content: DailyContent, brand: DailyBrand): string {
+function showText(text: string, asOf?: string): string {
+  return escapeHtml(hideIsoDates(text || '', asOf));
+}
+
+function renderTape(content: DailyContent, brand: DailyBrand, caption = 'Overnight / premarket change'): string {
   if (!content.tape?.length) return '';
+  const asOf = asOfIso(content.date_label);
 
   const cells = content.tape.map((t) => {
     const color = pctColor(t.pct, brand);
@@ -62,8 +73,8 @@ function renderTape(content: DailyContent, brand: DailyBrand): string {
                   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${EMAIL_SURFACE};border:1px solid ${EMAIL_BORDER};border-radius:10px;">
                     <tr>
                       <td style="padding:12px 14px;">
-                        <div class="tape-sym" style="font-size:12px;font-weight:700;color:${EMAIL_MUTED};letter-spacing:0.06em;"><a href="${analyzeHref(t.symbol)}" style="color:${EMAIL_MUTED};text-decoration:none;">${escapeHtml(t.symbol)}</a></div>
-                        <div class="tape-price" style="font-size:18px;font-weight:800;color:${EMAIL_INK};margin-top:2px;">${escapeHtml(t.price)}</div>
+                        <div class="tape-sym" style="font-size:12px;font-weight:700;color:${EMAIL_MUTED};letter-spacing:0.06em;"><a href="${analyzeHref(t.symbol)}" style="color:${EMAIL_MUTED};text-decoration:none;">${showText(t.symbol, asOf)}</a></div>
+                        <div class="tape-price" style="font-size:18px;font-weight:800;color:${EMAIL_INK};margin-top:2px;">${showText(t.price, asOf)}</div>
                         ${change}
                       </td>
                     </tr>
@@ -81,13 +92,14 @@ function renderTape(content: DailyContent, brand: DailyBrand): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
               ${rows.join('')}
             </table>
-            <div style="font-size:11px;color:${EMAIL_MUTED};text-align:center;padding-top:6px;font-family:${EMAIL_FONT};">Overnight / premarket change</div>
+            <div style="font-size:11px;color:${EMAIL_MUTED};text-align:center;padding-top:6px;font-family:${EMAIL_FONT};">${showText(caption, asOf)}</div>
           </td>
         </tr>`;
 }
 
 function renderSectors(content: DailyContent, brand: DailyBrand): string {
   if (!content.sectors?.length) return '';
+  const asOf = asOfIso(content.date_label);
 
   const rows = content.sectors
     .map(
@@ -96,8 +108,8 @@ function renderSectors(content: DailyContent, brand: DailyBrand): string {
                 <td style="padding:9px 0;border-bottom:1px solid #f0f2f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
                     <td align="left" style="font-size:14px;color:#3a4658;">
-                      <span class="sector-name" style="font-weight:600;color:#1a2230;">${escapeHtml(s.name)}</span>
-                      <span style="color:#9aa6b5;font-size:12px;"> · ${escapeHtml(s.etf)}</span>
+                      <span class="sector-name" style="font-weight:600;color:#1a2230;">${showText(s.name, asOf)}</span>
+                      <span style="color:#9aa6b5;font-size:12px;"> · ${showText(s.etf, asOf)}</span>
                     </td>
                     <td align="right" width="72">
                       <span style="display:inline-block;min-width:64px;text-align:right;font-size:14px;font-weight:700;color:${sectorPctColor(s.pct, brand)};">${formatPct(s.pct)}</span>
@@ -143,15 +155,20 @@ function renderMovers(content: DailyContent, _brand: DailyBrand): string {
   if (!content.movers?.length) return '';
 
   const priorLabel = priorSessionLabel(content.date_label);
+  const asOf = asOfIso(content.date_label);
 
-  const cards = content.movers
+  const visible = explainableMovers(content.movers).rows.map((mover) => {
+    const repaired = repairCard(mover);
+    return { ...mover, why: repaired.why };
+  });
+  const cards = visible
     .map((m) => {
       const pctColor = m.dir === 'down' ? '#EF4444' : '#10B981';
-      const flowDriven = !m.why || m.why === 'No headline — flow-driven';
+      const whyText = hideIsoDates(replaceForbidden(m.why || '').trim() || NO_CATALYST, asOf);
+      const flowDriven = whyText === NO_CATALYST;
       const whyColor = flowDriven ? '#9aa6b5' : '#4a586b';
-      const whyText = m.why || 'No headline — flow-driven';
       const name = m.companyName
-        ? `<span style="font-size:13px;color:#78716C;margin-left:8px;">${escapeHtml(displayCompanyName(m.companyName))}</span>`
+        ? `<span style="font-size:13px;color:#78716C;margin-left:8px;">${showText(displayCompanyName(m.companyName), asOf)}</span>`
         : '';
 
       // The badge carries the percentage's meaning. A row reading "$DKS -1.14%"
@@ -162,10 +179,10 @@ function renderMovers(content: DailyContent, _brand: DailyBrand): string {
           : m.window === 'premarket'
             ? badge('Premarket', '#E0F2F1', '#0F766E')
             : badge(priorLabel, '#F5F5F4', '#78716C');
-      const earningsBadge = m.isEarnings ? ` ${badge('Earnings', '#FEF3C7', '#92400E')}` : '';
+      const earningsBadge = m.isEarnings && !flowDriven ? ` ${badge('Earnings', '#FEF3C7', '#92400E')}` : '';
 
       const priorClause = m.priorSessionPct
-        ? ` — <span style="color:${m.priorSessionPct.trim().startsWith('-') ? '#EF4444' : '#10B981'};font-weight:600;">${escapeHtml(m.priorSessionPct)} ${escapeHtml(priorLabel.toLowerCase())}</span>`
+        ? ` — <span style="color:${m.priorSessionPct.trim().startsWith('-') ? '#EF4444' : '#10B981'};font-weight:600;">${showText(m.priorSessionPct, asOf)} ${showText(priorLabel.toLowerCase(), asOf)}</span>`
         : '';
 
       // A driver row carries no number beyond its percentage. The catalyst is
@@ -184,7 +201,7 @@ function renderMovers(content: DailyContent, _brand: DailyBrand): string {
                 <td style="padding:13px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   ${windowBadge}${earningsBadge}
                   <a href="${analyzeHref(m.ticker)}" style="font-size:15px;font-weight:800;color:#0b1220;margin-left:8px;text-decoration:none;">$${escapeHtml(m.ticker)}</a>
-                  <span style="font-size:14px;font-weight:700;margin-left:8px;color:${pctColor};">${escapeHtml(m.pct)}</span>
+                  <span style="font-size:14px;font-weight:700;margin-left:8px;color:${pctColor};">${showText(m.pct, asOf)}</span>
                   ${name}
                   <div style="${reasonStyle}">${escapeHtml(whyText)}${priorClause}</div>
                 </td>
@@ -193,7 +210,7 @@ function renderMovers(content: DailyContent, _brand: DailyBrand): string {
     })
     .join('');
 
-  const hasPremarket = content.movers.some((m) => m.window === 'premarket');
+  const hasPremarket = visible.some((m) => m.window === 'premarket');
   const caption = hasPremarket
     ? `
             <div style="font-size:12px;line-height:1.5;color:#9aa6b5;margin-top:2px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">Premarket prints are thin and can reverse at the open.</div>`
@@ -218,7 +235,7 @@ function injectEstMarker(body: string, weekday: string | undefined, estimated: b
   return `${escaped}${marker}`;
 }
 
-function renderCalendar(rows: CalendarRow[] | undefined): string {
+function renderCalendar(rows: CalendarRow[] | undefined, asOf?: string): string {
   if (!rows?.length) return '';
 
   const cards = rows
@@ -230,14 +247,16 @@ function renderCalendar(rows: CalendarRow[] | undefined): string {
 
       const name =
         !isMacro && row.companyName
-          ? `<span style="font-size:13px;color:#78716C;margin-left:8px;">${escapeHtml(displayCompanyName(row.companyName))}</span>`
+          ? `<span style="font-size:13px;color:#78716C;margin-left:8px;">${showText(displayCompanyName(row.companyName), asOf)}</span>`
           : '';
 
-      const body = injectEstMarker(row.body, row.weekday, row.estimated);
-      const tickerMatch = row.headline.match(/^\$([A-Za-z]{1,5})$/);
+      const when = `${calendarLabel(row.date, asOf)} · ${hideIsoDates(row.releaseTime || 'Time TBA', asOf)}`;
+      const body = hideIsoDates(injectEstMarker(row.body, row.weekday, row.estimated), asOf);
+      const rawHeadline = hideIsoDates(row.headline, asOf);
+      const tickerMatch = rawHeadline.match(/^\$([A-Za-z]{1,5})$/);
       const headline = tickerMatch
-        ? `<a href="${analyzeHref(tickerMatch[1])}" style="color:#0b1220;text-decoration:none;">${escapeHtml(row.headline)}</a>`
-        : escapeHtml(row.headline);
+        ? `<a href="${analyzeHref(tickerMatch[1])}" style="color:#0b1220;text-decoration:none;">${escapeHtml(rawHeadline)}</a>`
+        : escapeHtml(rawHeadline);
 
       return `
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:10px;background:#fafbfc;border:1px solid #eef1f6;border-radius:10px;">
@@ -245,6 +264,7 @@ function renderCalendar(rows: CalendarRow[] | undefined): string {
                 <td style="padding:13px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   ${badgeHtml}
                   <span style="font-size:15px;font-weight:800;color:#0b1220;margin-left:8px;">${headline}</span>
+                  <div style="font-size:12px;color:#78716C;margin-top:4px;">${escapeHtml(when)}</div>
                   ${name}
                   <div style="font-size:13.5px;line-height:1.55;color:#3d4a5c;margin-top:6px;">${body}</div>
                 </td>
@@ -264,6 +284,7 @@ function renderCalendar(rows: CalendarRow[] | undefined): string {
 
 function renderLevels(content: DailyContent, brand: DailyBrand): string {
   if (!content.levels || Object.keys(content.levels).length === 0) return '';
+  const asOf = asOfIso(content.date_label);
 
   const levelCards = Object.entries(content.levels)
     .map(
@@ -271,15 +292,15 @@ function renderLevels(content: DailyContent, brand: DailyBrand): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:10px;background:${EMAIL_SURFACE};border:1px solid ${EMAIL_BORDER};border-radius:10px;">
               <tr>
                 <td style="padding:14px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                  <div style="font-size:13px;font-weight:800;color:${brand.accent};letter-spacing:0.06em;margin-bottom:8px;">${escapeHtml(sym.toUpperCase())}${d.pivot ? ` · pivot ${escapeHtml(d.pivot)}` : ''}</div>
+                  <div style="font-size:13px;font-weight:800;color:${brand.accent};letter-spacing:0.06em;margin-bottom:8px;">${showText(sym.toUpperCase(), asOf)}${d.pivot ? ` · pivot ${showText(d.pivot, asOf)}` : ''}</div>
                   <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
                     <td class="level-col" width="50%" style="vertical-align:top;padding-right:8px;">
                       <div style="font-size:11px;color:${EMAIL_MUTED};text-transform:uppercase;letter-spacing:0.08em;">Support</div>
-                      <div style="font-size:14px;color:${brand.support};font-weight:600;margin-top:3px;">${escapeHtml(d.support)}${d.support2 ? `<br>${escapeHtml(d.support2)}` : ''}</div>
+                      <div style="font-size:14px;color:${brand.support};font-weight:600;margin-top:3px;">${showText(d.support, asOf)}${d.support2 ? `<br>${showText(d.support2, asOf)}` : ''}</div>
                     </td>
                     <td class="level-col" width="50%" style="vertical-align:top;">
                       <div style="font-size:11px;color:${EMAIL_MUTED};text-transform:uppercase;letter-spacing:0.08em;">Resistance</div>
-                      <div style="font-size:14px;color:${brand.resistance};font-weight:600;margin-top:3px;">${escapeHtml(d.resistance)}${d.resistance2 ? `<br>${escapeHtml(d.resistance2)}` : ''}</div>
+                      <div style="font-size:14px;color:${brand.resistance};font-weight:600;margin-top:3px;">${showText(d.resistance, asOf)}${d.resistance2 ? `<br>${showText(d.resistance2, asOf)}` : ''}</div>
                     </td>
                   </tr></table>
                 </td>
@@ -289,7 +310,7 @@ function renderLevels(content: DailyContent, brand: DailyBrand): string {
     .join('');
 
   const keyLevelNote = content.sections.key_level_note
-    ? `<div style="font-size:15px;line-height:1.55;color:#1f2733;margin-top:4px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"><strong style="color:#0b1220;">The line that matters:</strong> ${escapeHtml(content.sections.key_level_note)}</div>`
+    ? `<div style="font-size:15px;line-height:1.55;color:#1f2733;margin-top:4px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"><strong style="color:#0b1220;">The line that matters:</strong> ${showText(content.sections.key_level_note, asOf)}</div>`
     : '';
 
   return `
@@ -306,9 +327,10 @@ function renderCatalysts(content: DailyContent, brand: DailyBrand): string {
   const hasBullets = content.catalyst_bullets?.length;
   const hasHtml = content.sections.todays_watch_html;
   if (!hasBullets && !hasHtml) return '';
+  const asOf = asOfIso(content.date_label);
 
   const htmlBlock = hasHtml
-    ? `<div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin-bottom:12px;">${content.sections.todays_watch_html}</div>`
+    ? `<div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin-bottom:12px;">${hideIsoDatesInHtml(content.sections.todays_watch_html, asOf)}</div>`
     : '';
 
   const bullets = (content.catalyst_bullets || [])
@@ -317,10 +339,10 @@ function renderCatalysts(content: DailyContent, brand: DailyBrand): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
               <tr>
                 <td class="date-cell" width="72" style="vertical-align:top;padding-right:10px;font-family:${EMAIL_FONT};">
-                  <span style="display:inline-block;background:#e6faf7;color:${brand.accentLight};font-size:11px;font-weight:700;padding:4px 8px;border-radius:6px;white-space:nowrap;">${escapeHtml(b.date)}</span>
+                  <span style="display:inline-block;background:#e6faf7;color:${brand.accentLight};font-size:11px;font-weight:700;padding:4px 8px;border-radius:6px;white-space:nowrap;">${escapeHtml(calendarLabel(b.date, asOfIso(content.date_label)))}</span>
                 </td>
                 <td class="event-cell" style="vertical-align:top;font-size:14px;line-height:1.5;color:#2a3645;font-family:${EMAIL_FONT};">
-                  <strong style="color:#0b1220;">${escapeHtml(b.event)}</strong>${b.why ? ` — <span style="color:#5a6b80;">${escapeHtml(b.why)}</span>` : ''}
+                  <strong style="color:#0b1220;">${showText(b.event, asOf)}</strong>${b.why ? ` — <span style="color:#5a6b80;">${showText(b.why, asOf)}</span>` : ''}
                 </td>
               </tr>
             </table>`
@@ -337,22 +359,44 @@ function renderCatalysts(content: DailyContent, brand: DailyBrand): string {
         </tr>`;
 }
 
-function renderHeadlines(content: DailyContent): string {
-  if (!content.headlines?.length) return '';
-
-  const rows = content.headlines
+function renderPriorLevels(lines: string[] | undefined, asOf?: string): string {
+  if (!lines?.length) return '';
+  const cards = lines
     .map(
-      (h) => `
+      (line) => `
+            <div style="font-size:15px;line-height:1.55;color:#1f2733;margin-top:6px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${showText(line, asOf)}</div>`
+    )
+    .join('');
+  return `
+        <tr>
+          <td class="px" style="padding-top:28px;">
+            <div class="sec-title" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-bottom:2px solid #eef1f6;padding-bottom:8px;margin-bottom:14px;">How yesterday's levels held</div>
+            ${cards}
+          </td>
+        </tr>`;
+}
+
+function renderHeadlines(content: DailyContent): string {
+  const asOf = asOfIso(content.date_label);
+  const linked = cleanHeadlines(content.headlines);
+  const rows = (linked.length ? linked : content.headlines.filter((item) => item.headline.trim()))
+    .filter((item) => item.headline.trim())
+    .map((h) => {
+      const title = h.url
+        ? `<a href="${escapeHtml(h.url)}" style="color:#0b1220;text-decoration:none;">${showText(h.headline, asOf)}</a>`
+        : showText(h.headline, asOf);
+      return `
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:10px;">
               <tr>
                 <td style="padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                  <div style="font-size:15px;font-weight:700;color:#0b1220;line-height:1.4;">${escapeHtml(h.headline)}</div>
-                  ${h.summary ? `<div style="font-size:14px;line-height:1.5;color:#4a586b;margin-top:4px;">${escapeHtml(h.summary)}</div>` : ''}
+                  <div style="font-size:15px;font-weight:700;color:#0b1220;line-height:1.4;">${title}</div>
+                  ${clipSummary(h.summary || '') ? `<div style="font-size:14px;line-height:1.5;color:#4a586b;margin-top:4px;">${showText(clipSummary(hideIsoDates(h.summary || '', asOf)), asOf)}</div>` : ''}
                 </td>
               </tr>
-            </table>`
-    )
+            </table>`;
+    })
     .join('');
+  if (!rows) return '';
 
   return `
         <tr>
@@ -376,16 +420,22 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
   // still carry greetings inside the callout fields.
   const content: DailyContent = {
     ...options.content,
-    sections: sanitizeDailySections(options.content.sections),
+    sections: Object.fromEntries(
+      Object.entries(sanitizeDailySections(options.content.sections)).map(([key, value]) => [
+        key,
+        typeof value === 'string' ? replaceForbidden(value) : value,
+      ])
+    ) as DailyContent['sections'],
   };
-  const preheader = options.preheader ?? buildPreheader(content);
+  const asOf = asOfIso(content.date_label);
+  const preheader = hideIsoDates(options.preheader ?? buildPreheader(content), asOf);
   const preferencesUrl = options.preferencesUrl ?? brand.appUrl;
 
   const greeting = content.sections.greeting
     ? `
         <tr>
           <td class="px" style="padding-top:24px;">
-            <div style="font-size:15px;line-height:1.55;color:#3a4658;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${escapeHtml(content.sections.greeting)}</div>
+            <div style="font-size:15px;line-height:1.55;color:#3a4658;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${showText(content.sections.greeting || '', asOf)}</div>
           </td>
         </tr>`
     : '';
@@ -394,7 +444,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
     ? `
         <tr>
           <td class="px" style="padding-top:22px;">
-            <div style="font-size:15px;line-height:1.55;color:#3a4658;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${escapeHtml(content.sections.signoff)}</div>
+            <div style="font-size:15px;line-height:1.55;color:#3a4658;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${showText(content.sections.signoff || '', asOf)}</div>
           </td>
         </tr>`
     : '';
@@ -406,8 +456,8 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f0fdfa;border-left:4px solid ${brand.accent};border-radius:10px;">
               <tr>
                 <td style="padding:18px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-                  <div class="kicker" style="color:${brand.accent};margin-bottom:8px;">Opening bias</div>
-                  <div style="font-size:16px;line-height:1.55;color:#1a2230;font-weight:500;">${escapeHtml(content.sections.opening_bias)}</div>
+                  <div class="kicker" style="color:${brand.accent};margin-bottom:8px;">This morning</div>
+                  <div style="font-size:16px;line-height:1.55;color:#1a2230;font-weight:500;">${showText(content.sections.opening_bias, asOf)}</div>
                 </td>
               </tr>
             </table>
@@ -420,7 +470,17 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
         <tr>
           <td class="px" style="padding-top:26px;">
             <div class="sec-title" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-bottom:2px solid #eef1f6;padding-bottom:8px;margin-bottom:14px;">Session Setup</div>
-            <div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${content.sections.session_setup_html}</div>
+            <div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${hideIsoDatesInHtml(content.sections.session_setup_html, asOf)}</div>
+          </td>
+        </tr>`
+    : '';
+
+  const contextSection = content.sections.context_html
+    ? `
+        <tr>
+          <td class="px" style="padding-top:26px;">
+            <div class="sec-title" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;border-bottom:2px solid #eef1f6;padding-bottom:8px;margin-bottom:14px;">Context</div>
+            <div class="body-text" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${hideIsoDatesInHtml(content.sections.context_html || '', asOf)}</div>
           </td>
         </tr>`
     : '';
@@ -433,7 +493,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
               <tr>
                 <td style="padding:18px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   <div class="kicker" style="color:${brand.resistance};margin-bottom:8px;">The biggest risk</div>
-                  <div style="font-size:16px;line-height:1.55;color:#1a2230;font-weight:500;">${escapeHtml(content.sections.biggest_risk)}</div>
+                  <div style="font-size:16px;line-height:1.55;color:#1a2230;font-weight:500;">${showText(content.sections.biggest_risk, asOf)}</div>
                 </td>
               </tr>
             </table>
@@ -452,7 +512,7 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="x-apple-disable-message-reformatting">
-  <title>${escapeHtml(brand.name)} — Morning Brief — ${escapeHtml(content.date_label)}</title>
+  <title>${escapeHtml(brand.name)} — Morning Brief — ${showText(content.date_label, asOf)}</title>
   <style>${emailClientCss(brand)}
   </style>
 </head>
@@ -472,25 +532,32 @@ export function renderDailyBriefEmail(options: RenderEmailOptions): string {
                 <td align="left" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
                   <div class="kicker" style="color:${brand.accent};">${escapeHtml(brand.name)} · Morning Brief</div>
                   <div class="h1" style="color:${EMAIL_INK};margin-top:8px;">Markets This Morning</div>
-                  <div class="muted" style="color:${EMAIL_MUTED};margin-top:6px;font-size:13px;">${escapeHtml(content.date_label)}</div>
+                  <div class="muted" style="color:${EMAIL_MUTED};margin-top:6px;font-size:13px;">${showText(content.date_label, asOf)}</div>
                 </td>
               </tr>
             </table>
           </td>
         </tr>
 
-        ${renderTape(content, brand)}
+        ${renderTape(content, brand, options.tapeCaption)}
         ${greeting}
         ${openingBias}
+        <tr>
+          <td class="px" style="padding-top:12px;">
+            <a href="https://app.chartsignl.com/brief?src=email" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;font-weight:600;color:${brand.accent};text-decoration:underline;">Read this brief in the app →</a>
+          </td>
+        </tr>
+        ${renderPriorLevels(options.priorLevels, asOf)}
         ${sessionSetup}
+        ${contextSection}
         ${renderSectors(content, brand)}
         ${renderMovers(content, brand)}
         ${renderLevels(content, brand)}
         ${renderCatalysts(content, brand)}
         ${renderHeadlines(content)}
         ${biggestRisk}
+        ${renderCalendar(options.calendar, asOfIso(content.date_label))}
         ${signoff}
-        ${renderCalendar(options.calendar)}
 
         <tr>
           <td class="px" style="padding-top:30px;padding-bottom:6px;" align="center">

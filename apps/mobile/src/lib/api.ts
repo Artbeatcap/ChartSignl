@@ -113,6 +113,8 @@ export async function updateProfile(data: Record<string, unknown>): Promise<{ su
 export interface NotificationPreferencesUpdate {
   pushEnabled?: boolean;
   soundEnabled?: boolean;
+  briefPushEnabled?: boolean;
+  timezone?: string;
 }
 
 export async function updateNotificationPreferences(
@@ -185,12 +187,13 @@ export async function createCustomerPortalSession(accessToken?: string | null): 
 export async function createPrediction(
   symbol: string,
   interval: string,
-  data: unknown[]
+  _data: unknown[]
 ): Promise<PredictResponse> {
   return apiFetch('/api/predict', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol, interval, data }),
+    // The backend fetches its own price bars; none are sent.
+    body: JSON.stringify({ symbol, interval }),
   });
 }
 
@@ -212,8 +215,8 @@ export async function getPrediction(id: string): Promise<GetPredictionResponse> 
 export async function runGuestAnalyze(
   symbol: string,
   interval: string,
-  data: MarketDataPoint[],
-  freshness?: DataFreshness,
+  _data: MarketDataPoint[],
+  _freshness?: DataFreshness,
 ): Promise<{
   success: boolean;
   remaining?: 0 | 1;
@@ -225,12 +228,8 @@ export async function runGuestAnalyze(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({
-      symbol,
-      interval,
-      data: data.slice(-100),
-      ...(freshness ? { freshness } : {}),
-    }),
+    // The backend fetches its own price bars; none are sent.
+    body: JSON.stringify({ symbol, interval }),
   });
   const result = await response.json().catch(() => ({ success: false, error: 'Analysis failed' }));
   if (!response.ok) {
@@ -257,7 +256,7 @@ export async function getGuestAnalyzeStatus(): Promise<{ remaining: 0 | 1 }> {
 
 export async function subscribeToNewsletter(input: {
   email: string;
-  source: 'landing_hero' | 'landing_footer' | 'landing_mid';
+  source: 'landing_hero' | 'landing_footer' | 'landing_mid' | 'brief';
   website?: string;
 }): Promise<{ ok: boolean; invalid?: boolean }> {
   const response = await fetch(`${API_URL}/api/newsletter/subscribe`, {

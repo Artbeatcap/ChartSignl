@@ -2,10 +2,11 @@ import { Hono } from 'hono';
 import { mkdir, writeFile } from 'fs/promises';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { supabaseAdmin } from '../lib/supabase.js';
+import { getUserFromToken, supabaseAdmin } from '../lib/supabase.js';
 import { saveArtifact, getLatestArtifact } from '../services/dailyBrief/store.js';
 import { checkArtifactFreshness } from '../services/dailyBrief/freshness.js';
 import { postDailyBriefAlert } from '../services/dailyBrief/alert.js';
+import { assessCatalystHold } from '../lib/briefQaLive.js';
 import { parseDailyContent } from '../services/dailyBrief/validate.js';
 import { sanitizeAiField, sanitizeDailySections } from '../lib/briefSanitize.js';
 import { filterMoversByType } from '../lib/tickerMeta.js';
@@ -25,6 +26,44 @@ import { loadWeekAhead } from '../lib/weekAheadLoad.js';
 import { buildThisWeekBlock, ATLAS_HARD_RULE, ATLAS_CALENDAR_OUTPUT_RULES } from '../lib/weekAhead.js';
 import { refreshEarningsCalendar } from '../lib/earningsCalendarRefresh.js';
 import { unsubscribeByToken } from '../lib/newsletter.js';
+import { buildLiveAtlasPrompt, flagStalePrompt, prepareDailyContent } from '../lib/briefQaLive.js';
+import { classifyRun, formatQaCodes, guardMorningSend, priorCloseWeekday, renderQa, ROUTE_CHECKS, saveBriefRun } from '../lib/briefRenderQa.js';
+export { ROUTE_CHECKS };
+import { supabaseBriefDb } from '../services/dailyBrief/briefStore.js';
+import { publishGatedBrief, type PublishResult } from '../services/dailyBrief/publish.js';
+import {
+  accountForMorningPush,
+  holdMorningPush,
+  sendDailyBriefPush,
+  type BriefPushResult,
+} from '../services/dailyBrief/push.js';
+import { easternDay } from '../services/dailyBrief/easternDay.js';
+import { checkDailyBriefReceipts } from '../services/dailyBrief/receipts.js';
+import { registerPublicBriefRoutes } from '../services/dailyBrief/publicRead.js';
+import type { DailyContent, StoredDailyBrief } from '../services/dailyBrief/types.js';
+
+/** Flip to false to hold a brief whose every section fell back to the skeleton. */
+export const SEND_SKELETON_ONLY = true;
+
+export function briefPassLine(content: { section_outcomes?: Array<{ section: string; outcome: string }> }): string {
+  const rows = content.section_outcomes ?? [];
+  const written = rows.filter((row) => row.outcome === 'model' || row.outcome === 'model after repair');
+  if (rows.length > 0 && written.length === rows.length) {
+    return `BRIEF pass (full ${written.length}/${rows.length})`;
+  }
+  const fallen = rows
+    .filter((row) => row.outcome.startsWith('skeleton'))
+    .map((row) => {
+      const reason = row.outcome
+        .replace(/^(?:skeleton\b[:\s]*)+/i, '')
+        .replace(/^\((.*)\)$/, '$1')
+        .trim();
+      return reason ? `${row.section} skeleton ${reason}` : `${row.section} skeleton`;
+    });
+  const detail = fallen.length ? `: ${fallen.join(', ')}` : '';
+  return `BRIEF PARTIAL ${written.length}/${rows.length}${detail}`;
+}
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -32,6 +71,47 @@ const DRY_RUN_PATH = resolve(__dirname, '../../tmp/daily-brief-dryrun.html');
 
 const internalDailyBriefRoute = new Hono();
 const publicDailyBriefRoute = new Hono();
+
+type SendHooks = {
+  loadArtifact?: (supabase: SupabaseClient) => Promise<StoredDailyBrief | null>;
+  prepare?: typeof prepareDailyContent;
+  publish?: (content: DailyContent) => Promise<PublishResult>;
+  push?: (input: { asOf: string; content: DailyContent; onlyUserId?: string }) => Promise<BriefPushResult>;
+  fetchRecipients?: typeof fetchRecipients;
+  sendBatch?: typeof sendBatchInBackground;
+  sendTest?: typeof sendTestEmail;
+  loadWeekAhead?: () => Promise<{ rows: Awaited<ReturnType<typeof loadWeekAhead>>['rows'] }>;
+  /** Test-only. Keeps saveBriefRun off the production brief_runs table. */
+  writeBriefRun?: (path: string, body: string) => Promise<void>;
+  /** Test-only. Rewrites the rendered HTML after the guard and before renderQa. */
+  alterRenderedHtml?: (html: string) => string;
+};
+
+let sendHooks: SendHooks | null = null;
+
+export function setDailyBriefSendHooksForTests(next: SendHooks | null): void {
+  sendHooks = next;
+}
+
+let publicDbOverride: ReturnType<typeof supabaseBriefDb> | null = null;
+
+export function setBriefPublicDbForTests(
+  next: ReturnType<typeof supabaseBriefDb> | null
+): void {
+  publicDbOverride = next;
+}
+
+function briefDb() {
+  return publicDbOverride ?? supabaseBriefDb(supabaseAdmin);
+}
+
+registerPublicBriefRoutes(publicDailyBriefRoute, {
+  db: briefDb,
+  userFromAuthHeader: async (header) => {
+    if (!header?.startsWith('Bearer ')) return null;
+    return getUserFromToken(header.slice(7));
+  },
+});
 
 /** Shared ingest secret with weekly; optional DAILY_CONTENT_INGEST_SECRET override. */
 function checkIngestSecret(c: { req: { header: (name: string) => string | undefined } }): boolean {
@@ -61,6 +141,7 @@ internalDailyBriefRoute.post('/ingest', async (c) => {
 
   try {
     const content = parseDailyContent(body);
+    await flagStalePrompt(content.promptVersion);
     content.sections = sanitizeDailySections(content.sections);
     if (content.preheader) content.preheader = sanitizeAiField(content.preheader);
     const before = content.movers.length;
@@ -104,28 +185,165 @@ internalDailyBriefRoute.post('/send', async (c) => {
 
   const dryRun = c.req.query('dryRun') === '1';
   const testEmail = c.req.query('testEmail');
+  const rehearsal = dryRun || !!testEmail;
 
-  const stored = await getLatestArtifact(supabaseAdmin);
-  const freshness = checkArtifactFreshness(stored);
+  // A rehearsal may carry its own artifact and clock. A subscriber send never does.
+  let inline: { artifact?: unknown; clock?: string } = {};
+  if (rehearsal && (c.req.header('content-type') ?? '').includes('application/json')) {
+    try {
+      inline = (await c.req.json()) as typeof inline;
+    } catch {
+      return c.json({ success: false, error: 'Invalid JSON body' }, 400);
+    }
+  }
+  const clockMs = inline.clock ? Date.parse(inline.clock) : Date.now();
+  if (Number.isNaN(clockMs)) return c.json({ success: false, error: `Invalid clock: ${inline.clock}` }, 400);
+  const clock = new Date(clockMs);
+
+  let stored: StoredDailyBrief | null;
+  if (inline.artifact) {
+    let parsed: DailyContent;
+    try {
+      parsed = parseDailyContent(inline.artifact);
+    } catch (err) {
+      const details = err instanceof ZodError ? err.errors.map((e) => `${e.path.join('.')}: ${e.message}`) : [String(err)];
+      return c.json({ success: false, error: 'Invalid artifact shape', details }, 400);
+    }
+    parsed.sections = sanitizeDailySections(parsed.sections);
+    if (parsed.preheader) parsed.preheader = sanitizeAiField(parsed.preheader);
+    parsed.movers = await filterMoversByType(parsed.movers);
+    stored = {
+      id: 'inline',
+      date_label: parsed.date_label,
+      generated_at: clock.toISOString(),
+      data_stale: parsed.data_stale,
+      artifact: parsed,
+      received_at: clock.toISOString(),
+    };
+  } else {
+    stored = await (sendHooks?.loadArtifact ?? getLatestArtifact)(supabaseAdmin);
+  }
+  const tag = inline.artifact ? `[REHEARSAL clock ${clock.toISOString()}] ` : '';
+  const freshness = checkArtifactFreshness(stored, clockMs);
 
   if (!freshness.ok) {
-    await postDailyBriefAlert(`Send skipped: ${freshness.reason}`);
+    console.warn(`[daily-brief] Send skipped: ${freshness.reason}`);
     return c.json({ success: false, error: freshness.reason, skipped: true }, 409);
   }
 
-  const content = stored!.artifact;
+  const verdict = assessCatalystHold(stored!.artifact as Parameters<typeof assessCatalystHold>[0]);
+  if (verdict.hold) {
+    console.warn(`[daily-brief] Send held: ${verdict.codes.join(",")}`);
+    await postDailyBriefAlert(verdict.alert);
+    return c.json({ success: false, error: "top story unexplained", skipped: true, held: true, codes: verdict.codes }, 409);
+  }
+
+  const storedContent = stored!.artifact;
+  const prepared = await (sendHooks?.prepare ?? prepareDailyContent)({
+    content: storedContent,
+    edition: 'morning',
+    notify: !dryRun,
+    persist: !rehearsal,
+    now: clock,
+  });
+  const guarded = guardMorningSend({
+    content: prepared.content,
+    weekday: priorCloseWeekday(prepared.content.date_label),
+    moves: prepared.moves,
+  });
+  const content = guarded.content;
+  if (guarded.status !== 'pass') {
+    await postDailyBriefAlert(
+      `${tag}BRIEF QA FIXED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\nomitted: ${guarded.omitted.join(', ') || 'none'}`
+    );
+  }
   const placeholderUnsub = `${getApiBaseUrl()}/api/daily-brief/unsubscribe?token=preview`;
-  const weekAhead = await loadWeekAhead();
+  const weekAhead = sendHooks?.loadWeekAhead
+    ? await sendHooks.loadWeekAhead()
+    : await loadWeekAhead();
   const calendar = weekAhead.rows;
 
-  if (dryRun) {
-    const html = renderDailyBriefEmail({
-      content,
-      preheader: buildPreheader(content),
-      unsubscribeUrl: placeholderUnsub,
-      calendar,
+  const renderedHtml = renderDailyBriefEmail({
+    content,
+    preheader: content.preheader || buildPreheader(content),
+    unsubscribeUrl: placeholderUnsub,
+    calendar: guarded.calendar.length ? guarded.calendar : calendar,
+    priorLevels: prepared.gradedLines,
+    tapeCaption: guarded.tapeCaption,
+  });
+  const previewHtml = sendHooks?.alterRenderedHtml ? sendHooks.alterRenderedHtml(renderedHtml) : renderedHtml;
+  const renderCodes = renderQa({
+    html: previewHtml,
+    tapeCaption: guarded.tapeCaption,
+    expectedCaption: guarded.tapeCaption,
+    topStory: guarded.topStory,
+    calendarBlocks: (guarded.calendar.length ? guarded.calendar : calendar).length ? 1 : 0,
+  });
+  const draftBlocks = [...(prepared.qa.blockCodes ?? []), ...guarded.blockCodes];
+  const hardRender = renderCodes.filter((code) => code !== 'headline_irrelevant');
+  const renderStatus = hardRender.length || draftBlocks.length
+    ? 'blocked'
+    : classifyRun(renderCodes, guarded.repairs, renderCodes);
+  const blockedCodes = [...hardRender, ...draftBlocks];
+  console.log(JSON.stringify({ event: 'brief_qa', asOf: content.date_label, edition: 'morning', status: renderStatus, blocks: renderStatus === 'blocked' ? renderCodes.length : 0, blocksBeforeRepair: renderCodes.length, repairs: guarded.repairs }));
+  console.log(JSON.stringify({ event: 'render_qa', status: renderCodes.length ? 'blocked' : 'pass', repairs: guarded.repairs, codes: renderCodes, isoDateSnippets: renderCodes.isoDateSnippets }));
+  if (renderCodes.isoDateSnippets.length) {
+    console.error(JSON.stringify({ event: 'iso_date', field: null, snippets: renderCodes.isoDateSnippets }));
+  }
+  // A blocked render does not go out, including a skeleton brief.
+  if (!dryRun && renderStatus === 'blocked') {
+    await postDailyBriefAlert(
+      `${tag}BRIEF QA BLOCKED morning ${content.date_label}\ncodes: ${formatQaCodes(blockedCodes, renderCodes.isoDateSnippets)}` +
+        (prepared.qa.blockMessages?.length ? `\n${prepared.qa.blockMessages.join('\n')}` : '')
+    );
+    return c.json(
+      { success: false, error: 'brief qa blocked', skipped: true, held: true, codes: blockedCodes, blockMessages: prepared.qa.blockMessages ?? [] },
+      409
+    );
+  }
+  let outbound = content;
+  if (outbound !== content) {
+    outbound = guardMorningSend({
+      content: outbound,
+      weekday: priorCloseWeekday(outbound.date_label),
+    }).content;
+  }
+  if (outbound !== content) {
+    await postDailyBriefAlert(
+      `${tag}BRIEF QA BLOCKED morning ${content.date_label}\nrepairs: ${guarded.repairs.join(', ') || 'none'}\ncodes: ${formatQaCodes(renderCodes, renderCodes.isoDateSnippets)}`
+    );
+  }
+  const html =
+    outbound === content
+      ? previewHtml
+      : renderDailyBriefEmail({
+          content: outbound,
+          preheader: buildPreheader(outbound),
+          unsubscribeUrl: placeholderUnsub,
+          calendar: guarded.calendar.length ? guarded.calendar : calendar,
+          priorLevels: prepared.gradedLines,
+          tapeCaption: guarded.tapeCaption,
+        });
+  if (storedContent.assembly === 'skeleton' && !SEND_SKELETON_ONLY) {
+    const reasons = (storedContent.section_outcomes ?? [])
+      .map((row) => `${row.section} ${row.outcome}`)
+      .join(', ');
+    await postDailyBriefAlert(`BRIEF SKELETON ONLY ${storedContent.date_label}: ${reasons}`);
+    return c.json({ success: false, error: 'skeleton only', skipped: true, held: true }, 409);
+  }
+  await postDailyBriefAlert(`${tag}${briefPassLine(storedContent)}`);
+  // brief_runs holds real sends only; tests pass writeBriefRun to exercise the write.
+  if (!rehearsal || sendHooks?.writeBriefRun) {
+    await saveBriefRun({
+      asOf: content.date_label,
+      edition: 'morning',
+      payload: { content: outbound, qa: prepared.qa, render: renderCodes, repairs: guarded.repairs },
+      alert: async (subject, body) => postDailyBriefAlert(`${subject}\n${body}`),
+      write: sendHooks?.writeBriefRun,
     });
+  }
 
+  if (dryRun) {
     await mkdir(resolve(__dirname, '../../tmp'), { recursive: true });
     await writeFile(DRY_RUN_PATH, html, 'utf-8');
     console.log(`[daily-brief] Dry run HTML written to ${DRY_RUN_PATH}`);
@@ -137,11 +355,13 @@ internalDailyBriefRoute.post('/send', async (c) => {
       htmlPath: DRY_RUN_PATH,
       subject: buildSubject(content),
       preheader: buildPreheader(content),
+      qa: { ...prepared.qa, status: renderStatus, renderCodes },
     });
   }
 
   if (testEmail) {
-    const result = await sendTestEmail(content, testEmail, calendar);
+    const sendTest = sendHooks?.sendTest ?? sendTestEmail;
+    const result = await sendTest(outbound, testEmail, calendar, prepared.gradedLines, guarded.tapeCaption);
     if (!result.ok) {
       await postDailyBriefAlert(`Test send failed to ${testEmail}: ${result.error}`);
       return c.json({ success: false, error: result.error }, 500);
@@ -151,16 +371,27 @@ internalDailyBriefRoute.post('/send', async (c) => {
       success: true,
       testEmail,
       subject: buildSubject(content),
+      preheader: outbound.preheader || buildPreheader(outbound),
+      slack: `${tag}${briefPassLine(storedContent)}`,
+      repairs: guarded.repairs,
+      qa: { ...prepared.qa, status: renderStatus, renderCodes },
+      content: inline.artifact ? outbound : undefined,
+      messageId: (result as { messageId?: string }).messageId,
     });
   }
 
-  const recipients = await fetchRecipients(supabaseAdmin);
+  const published = sendHooks?.publish
+    ? await sendHooks.publish(outbound)
+    : await publishGatedBrief(briefDb(), outbound);
+
+  const recipients = await (sendHooks?.fetchRecipients ?? fetchRecipients)(supabaseAdmin);
   if (recipients.length === 0) {
     await postDailyBriefAlert('Send skipped: no opted-in verified recipients');
     return c.json({ success: false, error: 'No recipients', skipped: true }, 409);
   }
 
-  void sendBatchInBackground(content, recipients, calendar).catch(async (err) => {
+  const sendBatch = sendHooks?.sendBatch ?? sendBatchInBackground;
+  void sendBatch(outbound, recipients, guarded.calendar.length ? guarded.calendar : calendar, prepared.gradedLines, guarded.tapeCaption).catch(async (err) => {
     console.error('[daily-brief] Background send failed:', err);
     await postDailyBriefAlert(
       `Background send failed: ${err instanceof Error ? err.message : String(err)}`
@@ -172,7 +403,107 @@ internalDailyBriefRoute.post('/send', async (c) => {
     status: 'sending',
     recipientCount: recipients.length,
     date_label: content.date_label,
+    qa: prepared.qa,
+    push: published.status === 'stored' ? 'deferred' : 'disabled',
   });
+});
+
+internalDailyBriefRoute.post('/push', async (c) => {
+  if (!checkCronSecret(c)) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+  const asOf = easternDay(Date.now());
+  const row = await briefDb().getMorning(asOf);
+  if (!row) return c.json({ success: true, skipped: 'no_brief', asOf });
+  try {
+    const result = await sendDailyBriefPush(supabaseAdmin, { asOf, content: row.content });
+    return c.json({ success: true, asOf, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await postDailyBriefAlert(`Brief push failed: ${message}`);
+    return c.json({ success: false, error: message }, 500);
+  }
+});
+
+internalDailyBriefRoute.post('/push-hold', async (c) => {
+  if (!checkCronSecret(c)) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+  const asOf = c.req.query('asOf') || easternDay(Date.now());
+  const result = await holdMorningPush(supabaseAdmin, asOf);
+  if ('skipped' in result && result.skipped === 'no_brief') {
+    return c.json({ success: false, ...result }, 404);
+  }
+  if ('skipped' in result) return c.json({ success: false, ...result }, 409);
+  return c.json({ success: true, ...result });
+});
+
+internalDailyBriefRoute.post('/push-check', async (c) => {
+  if (!checkCronSecret(c)) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+  const result = await accountForMorningPush(supabaseAdmin);
+  return c.json({ success: true, ...result });
+});
+
+internalDailyBriefRoute.post('/push-test', async (c) => {
+  if (!checkCronSecret(c)) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+  const userId = c.req.query('userId') ?? '';
+  if (!/^[0-9a-f-]{36}$/i.test(userId)) {
+    return c.json({ success: false, error: 'userId is required' }, 400);
+  }
+  const row = await briefDb().getNewestPublished();
+  if (!row) return c.json({ success: false, error: 'no_brief' }, 404);
+  try {
+    const result = await (sendHooks?.push
+      ? sendHooks.push({ asOf: row.as_of, content: row.content, onlyUserId: userId })
+      : sendDailyBriefPush(supabaseAdmin, {
+          asOf: row.as_of,
+          content: row.content,
+          onlyUserId: userId,
+        }));
+    return c.json({ success: true, asOf: row.as_of, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await postDailyBriefAlert(`Brief push-test failed: ${message}`);
+    return c.json({ success: false, error: message }, 500);
+  }
+});
+
+internalDailyBriefRoute.post('/push-receipts', async (c) => {
+  if (!checkCronSecret(c)) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+  try {
+    const result = await checkDailyBriefReceipts(supabaseAdmin);
+    return c.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await postDailyBriefAlert(`Brief push receipts failed: ${message}`);
+    return c.json({ success: false, error: message }, 500);
+  }
+});
+
+/** FACTS + PRIOR CALLS + hard rules for Options Plunge / n8n. No reference-note text. */
+internalDailyBriefRoute.get('/atlas-prompt', async (c) => {
+  if (!checkCronSecret(c) && !checkIngestSecret(c)) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+  const edition = c.req.query('edition') === 'close' ? 'close' : 'morning';
+  const movers = (c.req.query('tickers') ?? '')
+    .split(',')
+    .map((ticker) => ticker.trim().toUpperCase())
+    .filter((ticker) => /^[A-Z.]{1,6}$/.test(ticker))
+    .slice(0, 12);
+  try {
+    const prompt = await buildLiveAtlasPrompt(edition, movers);
+    return c.json({ success: true, edition, ...prompt });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return c.json({ success: false, error: message }, 503);
+  }
 });
 
 /** Nightly FMP cache refresh. Never called from the 8:30 send path. */

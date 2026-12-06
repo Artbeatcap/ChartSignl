@@ -29,11 +29,10 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: true,
     bundleIdentifier: "com.optionsplungellc.chartsignl",
-    buildNumber: "28",
+    buildNumber: "32",
     associatedDomains: [
       "applinks:chartsignl.com",
       "applinks:www.chartsignl.com",
-      "applinks:app.chartsignl.com",
     ],
     privacyManifests: {
       NSPrivacyAccessedAPITypes: [
@@ -70,7 +69,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     },
     package: "com.optionsplungellc.chartsignl",
     permissions: ["com.android.vending.BILLING"],
-    versionCode: 48,
+    versionCode: 52,
 
     // Required for the modern Expo Notifications API on Android
     useNextNotificationsApi: true,
@@ -86,7 +85,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         data: [
           { scheme: "https", host: "chartsignl.com" },
           { scheme: "https", host: "www.chartsignl.com" },
-          { scheme: "https", host: "app.chartsignl.com" },
         ],
         category: ["DEFAULT", "BROWSABLE"],
       },
