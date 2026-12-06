@@ -29,7 +29,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: true,
     bundleIdentifier: "com.optionsplungellc.chartsignl",
-    buildNumber: "35",
+    buildNumber: "36",
     associatedDomains: [
       "applinks:chartsignl.com",
       "applinks:www.chartsignl.com",
@@ -70,7 +70,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     },
     package: "com.optionsplungellc.chartsignl",
     permissions: ["com.android.vending.BILLING"],
-    versionCode: 59,
+    versionCode: 60,
 
     // Required for the modern Expo Notifications API on Android
     useNextNotificationsApi: true,
@@ -78,7 +78,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     // FCM: download from Firebase Console (package com.optionsplungellc.chartsignl)
     ...(hasGoogleServices ? { googleServicesFile } : {}),
 
-    // App Links: replaces manual intent-filter in AndroidManifest.xml
+    // App Links. Android is bare, so the shipped filters are in AndroidManifest.xml.
+    // app.chartsignl.com stays out until that host serves assetlinks.json.
     intentFilters: [
       {
         action: "VIEW",
@@ -86,7 +87,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         data: [
           { scheme: "https", host: "chartsignl.com" },
           { scheme: "https", host: "www.chartsignl.com" },
-          { scheme: "https", host: "app.chartsignl.com" },
         ],
         category: ["DEFAULT", "BROWSABLE"],
       },
@@ -110,7 +110,16 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     "expo-secure-store",
     "expo-apple-authentication",
     "expo-web-browser",
-    ["expo-notifications", { color: "#14B8A6", mode: "production" }],
+    // Android is a bare project: EAS does not run prebuild while apps/mobile/android
+    // exists. Mirror this plugin's icon and color in AndroidManifest.xml by hand.
+    [
+      "expo-notifications",
+      {
+        icon: "./assets/notification-icon.png",
+        color: "#14B8A6",
+        mode: "production",
+      },
+    ],
     "./plugins/withGoogleServices",
     "./plugins/withMonorepoConfig",
 

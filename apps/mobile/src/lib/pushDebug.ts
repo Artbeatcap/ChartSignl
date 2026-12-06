@@ -11,6 +11,10 @@ import { API_URL } from './apiConfig';
 
 const REGISTER_PATH = '/api/notifications/register-token';
 
+export function logPushFailure(message: string): void {
+  console.error('[pushDebug]', message);
+}
+
 const buildBody = (token: string) => ({
   token,
   platform: Platform.OS,

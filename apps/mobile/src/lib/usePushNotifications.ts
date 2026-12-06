@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
@@ -8,6 +8,8 @@ import { useRouter, type Router } from 'expo-router';
 import { useAuthStore } from '../store/authStore';
 import { API_URL } from './apiConfig';
 import { updateNotificationPreferences } from './api';
+import { logPushFailure } from './pushDebug';
+import { resolvePushPermission } from './pushPermission';
 
 let latestExpoPushToken: string | null = null;
 
@@ -21,6 +23,8 @@ interface PushNotificationState {
   expoPushToken: string | null;
   notification: Notifications.Notification | null;
   error: string | null;
+  permissionStatus: Notifications.PermissionStatus | null;
+  canAskAgain: boolean | null;
 }
 
 type PushSnapshot = PushNotificationState;
@@ -29,6 +33,8 @@ let snapshot: PushSnapshot = {
   expoPushToken: null,
   notification: null,
   error: null,
+  permissionStatus: null,
+  canAskAgain: null,
 };
 
 const snapshotListeners = new Set<() => void>();
@@ -67,21 +73,32 @@ type RegisterResult =
 
 async function registerForPushNotifications(): Promise<RegisterResult> {
   if (!Device.isDevice) {
-    return { ok: false, error: 'Push notifications require a physical device' };
+    const message = 'Push notifications require a physical device';
+    logPushFailure(message);
+    return { ok: false, error: message };
   }
 
-  const { status: existingStatus } = await Notifications.getPermissionsAsync();
-  let finalStatus = existingStatus;
-  if (existingStatus !== 'granted') {
-    const { status } = await Notifications.requestPermissionsAsync();
-    finalStatus = status;
-  }
+  const existing = await Notifications.getPermissionsAsync();
+  updateSnapshot({
+    permissionStatus: existing.status,
+    canAskAgain: existing.canAskAgain,
+  });
+  const permission = await resolvePushPermission(
+    { status: existing.status, canAskAgain: existing.canAskAgain },
+    async () => {
+      const requested = await Notifications.requestPermissionsAsync();
+      return { status: requested.status, canAskAgain: requested.canAskAgain };
+    }
+  );
+  updateSnapshot({
+    permissionStatus: permission.status as Notifications.PermissionStatus,
+    canAskAgain: permission.canAskAgain,
+  });
 
-  if (finalStatus !== 'granted') {
-    return {
-      ok: false,
-      error: 'Notification permission denied. Enable notifications in device settings.',
-    };
+  if (permission.status !== 'granted') {
+    const message = 'Notification permission denied. Enable notifications in device settings.';
+    logPushFailure(message);
+    return { ok: false, error: message };
   }
 
   const projectId =
@@ -90,7 +107,9 @@ async function registerForPushNotifications(): Promise<RegisterResult> {
     (Constants as { easConfig?: { projectId?: string } }).easConfig?.projectId;
 
   if (!projectId) {
-    return { ok: false, error: 'EAS project ID missing from this build.' };
+    const message = 'EAS project ID missing from this build.';
+    logPushFailure(message);
+    return { ok: false, error: message };
   }
 
   try {
@@ -114,12 +133,13 @@ async function registerForPushNotifications(): Promise<RegisterResult> {
     const tokenData = await Notifications.getExpoPushTokenAsync({ projectId });
     const token = tokenData.data;
     if (!token) {
-      return { ok: false, error: 'Expo returned an empty push token.' };
+      const message = 'Expo returned an empty push token.';
+      logPushFailure(message);
+      return { ok: false, error: message };
     }
 
     return { ok: true, token };
   } catch (error) {
-    console.error('[PUSH] Registration error:', error);
     const msg = pushErrorMessage(error);
     const hint =
       Platform.OS === 'android' && /firebase|fcm|google-services/i.test(msg)
@@ -127,7 +147,9 @@ async function registerForPushNotifications(): Promise<RegisterResult> {
         : Platform.OS === 'ios' && /apns|invalidcredentials|push/i.test(msg)
           ? ' iOS builds need an APNs .p8 key uploaded to EAS (production profile). Run apps/mobile/scripts/setup-ios-push.ps1.'
           : '';
-    return { ok: false, error: `${msg}${hint}` };
+    const message = `${msg}${hint}`;
+    logPushFailure(message);
+    return { ok: false, error: message };
   }
 }
 
@@ -152,14 +174,16 @@ async function registerTokenWithBackend(
       const body = await response.json().catch(() => ({}));
       const detail =
         typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
-      console.error('[PUSH] Backend registration failed:', detail);
-      return { ok: false, error: `Backend registration failed: ${detail}` };
+      const message = `Backend registration failed: ${detail}`;
+      logPushFailure(message);
+      return { ok: false, error: message };
     }
 
     return { ok: true };
   } catch (error) {
-    console.error('[PUSH] Backend registration error:', error);
-    return { ok: false, error: `Backend registration error: ${pushErrorMessage(error)}` };
+    const message = `Backend registration error: ${pushErrorMessage(error)}`;
+    logPushFailure(message);
+    return { ok: false, error: message };
   }
 }
 
@@ -284,6 +308,24 @@ export function usePushNotifications(): PushNotificationState {
     if (!session?.access_token) return;
     ensurePushRegistration(session.access_token);
   }, [session?.access_token, isInitialized]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const accessToken = session?.access_token;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') return;
+      void Notifications.getPermissionsAsync().then((current) => {
+        updateSnapshot({
+          permissionStatus: current.status,
+          canAskAgain: current.canAskAgain,
+        });
+        if (current.status === 'granted' && accessToken && !snapshot.expoPushToken) {
+          ensurePushRegistration(accessToken);
+        }
+      });
+    });
+    return () => subscription.remove();
+  }, [session?.access_token]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;

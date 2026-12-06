@@ -8,6 +8,7 @@ import {
   Switch,
   Alert,
   ActivityIndicator,
+  Linking,
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -40,6 +41,8 @@ export default function NotificationSettingsScreen() {
   const deleteAlertMutation = useDeleteAlert();
   const toggleAlertMutation = useToggleAlert();
   const pushState = usePushNotifications();
+  const notificationsBlocked =
+    pushState.permissionStatus === 'denied';
 
   const activeAlerts = activeAlertsQuery.data ?? [];
   const manageAlerts = useMemo(() => {
@@ -289,6 +292,17 @@ export default function NotificationSettingsScreen() {
                 <Text style={styles.mutedNote}>
                   You won&apos;t receive alerts when key levels are crossed.
                 </Text>
+              )}
+
+              {pushEnabled && notificationsBlocked && (
+                <View style={styles.blockedRow}>
+                  <Text style={styles.warningNote}>
+                    Notifications are blocked in system settings
+                  </Text>
+                  <TouchableOpacity onPress={() => void Linking.openSettings()}>
+                    <Text style={styles.openSettings}>Open settings</Text>
+                  </TouchableOpacity>
+                </View>
               )}
 
               {pushEnabled && pushDeliveryIssue && (
@@ -583,6 +597,15 @@ const styles = StyleSheet.create({
     color: colors.warning,
     marginTop: spacing.sm,
     lineHeight: 20,
+  },
+  blockedRow: {
+    marginTop: spacing.sm,
+    gap: spacing.xs,
+  },
+  openSettings: {
+    ...typography.bodySm,
+    color: colors.primary[600],
+    fontWeight: '600',
   },
   countRight: {
     flexDirection: 'row',
