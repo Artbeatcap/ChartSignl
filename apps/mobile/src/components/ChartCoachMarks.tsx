@@ -17,7 +17,7 @@ export function ChartCoachMarks({
   const isLast = index === COACH_STEPS.length;
 
   return (
-    <View pointerEvents="box-none" style={styles.overlay}>
+    <View pointerEvents="box-none">
       <Pressable
         onPress={onNext}
         accessibilityRole="button"
@@ -55,13 +55,8 @@ export function ChartCoachMarks({
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    position: 'absolute',
-    left: spacing.lg,
-    right: spacing.lg,
-    bottom: spacing.lg,
-  },
   card: {
+    width: '100%',
     backgroundColor: colors.white,
     borderRadius: borderRadius.lg,
     borderWidth: 1,

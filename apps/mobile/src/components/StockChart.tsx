@@ -40,6 +40,11 @@ interface StockChartProps {
   onLevelPress?: (levelId: string) => void;
   /** Level to draw thicker, with a teal glow, while a coach tip points at it. */
   highlightLevelId?: string | null;
+  /**
+   * Chart-local rectangle of the highlighted level: the plot's left edge through
+   * the price tag, and the line's y ± 22. The parent adds the chart's window origin.
+   */
+  onHighlightRect?: (rect: { x: number; y: number; width: number; height: number } | null) => void;
 }
 
 // Improved date formatting functions
@@ -341,6 +346,7 @@ export function StockChart({
   showPrediction = false,
   onLevelPress,
   highlightLevelId = null,
+  onHighlightRect,
 }: StockChartProps) {
   const highlightPulse = useHighlightPulse(!!highlightLevelId);
   // Calculate domain for Y axis
@@ -479,6 +485,7 @@ export function StockChart({
     onLevelPress,
     highlightLevelId,
     highlightPulse,
+    onHighlightRect,
   };
 
   const legend =
@@ -660,6 +667,40 @@ function levelTagGutter(supportLevels: AILevel[], resistanceLevels: AILevel[]): 
   return Math.max(...widths) + LEVEL_TAG_GAP;
 }
 
+const SPOTLIGHT_BAND = 22;
+
+/** Band around one level, in coordinates relative to the chart's outer view. */
+function levelSpotlightRect(
+  highlightLevelId: string | null | undefined,
+  supportLevels: AILevel[],
+  resistanceLevels: AILevel[],
+  priceToY: (price: number) => number,
+  rightEdge: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (!highlightLevelId) return null;
+  const mark = levelMarks(supportLevels, resistanceLevels, priceToY).find(
+    (item) => item.level.id === highlightLevelId,
+  );
+  if (!mark) return null;
+  const tagRight = rightEdge + LEVEL_TAG_GAP + levelTagWidth(mark.text);
+  return {
+    x: spacing.sm,
+    y: spacing.md + mark.y - SPOTLIGHT_BAND,
+    width: Math.max(0, tagRight),
+    height: SPOTLIGHT_BAND * 2,
+  };
+}
+
+function useReportHighlightRect(
+  onHighlightRect: ((rect: { x: number; y: number; width: number; height: number } | null) => void) | undefined,
+  rect: { x: number; y: number; width: number; height: number } | null,
+) {
+  const key = rect ? `${rect.x}:${rect.y}:${rect.width}:${rect.height}` : '';
+  useEffect(() => {
+    onHighlightRect?.(rect);
+  }, [onHighlightRect, key]);
+}
+
 // Simple candlestick chart using SVG for native
 interface SimpleCandlestickChartProps {
   data: MarketDataPoint[];
@@ -681,6 +722,7 @@ interface SimpleCandlestickChartProps {
   onLevelPress?: (levelId: string) => void;
   highlightLevelId?: string | null;
   highlightPulse?: number;
+  onHighlightRect?: (rect: { x: number; y: number; width: number; height: number } | null) => void;
 }
 
 function SimpleCandlestickChart({
@@ -702,6 +744,7 @@ function SimpleCandlestickChart({
   onLevelPress,
   highlightLevelId = null,
   highlightPulse = 1,
+  onHighlightRect,
 }: SimpleCandlestickChartProps) {
   const svgHeight = height - X_AXIS_HEIGHT;
   const chartHeight = svgHeight - 10;
@@ -726,6 +769,10 @@ function SimpleCandlestickChart({
     const ratio = range > 0 ? (maxPrice - price) / range : 0;
     return ratio * chartHeight + 10;
   };
+  useReportHighlightRect(
+    onHighlightRect,
+    levelSpotlightRect(highlightLevelId, supportLevels, resistanceLevels, priceToY, rightEdge),
+  );
 
   // Calculate which labels to show on x-axis
   const tickCount = getTickCount(data.length, width);
@@ -1044,6 +1091,7 @@ interface SimpleLineChartProps {
   onLevelPress?: (levelId: string) => void;
   highlightLevelId?: string | null;
   highlightPulse?: number;
+  onHighlightRect?: (rect: { x: number; y: number; width: number; height: number } | null) => void;
 }
 
 const X_AXIS_HEIGHT = 22;
@@ -1069,6 +1117,7 @@ function SimpleLineChart({
   onLevelPress,
   highlightLevelId = null,
   highlightPulse = 1,
+  onHighlightRect,
 }: SimpleLineChartProps) {
   const chartSvgHeight = height - X_AXIS_HEIGHT;
   const tagGutter = levelTagGutter(supportLevels, resistanceLevels);
@@ -1083,6 +1132,10 @@ function SimpleLineChart({
     const ratio = range > 0 ? (maxPrice - price) / range : 0;
     return ratio * (chartSvgHeight - 10) + 10;
   };
+  useReportHighlightRect(
+    onHighlightRect,
+    levelSpotlightRect(highlightLevelId, supportLevels, resistanceLevels, priceToY, rightEdge),
+  );
 
   const stepX = data.length > 1
     ? (hasPrediction ? layout.historicalWidth : chartDrawableWidth) / (data.length - 1)

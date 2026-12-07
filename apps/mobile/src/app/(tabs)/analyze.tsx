@@ -14,11 +14,12 @@ import {
   Linking,
   useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, SymbolSearch, StockChart, ChartViewport, EmailVerificationBanner, PredictionSummary, DataFreshnessBadge, DataFreshnessSheet, LevelDetailSheet } from '../../components';
 import { ChartCoachMarks } from '../../components/ChartCoachMarks';
+import { CoachSpotlight } from '../../components/CoachSpotlight';
 import { CoachTargetOutline } from '../../components/CoachTargetOutline';
 import { NotificationAskCard } from '../../components/NotificationAskCard';
 import {
@@ -45,6 +46,8 @@ import * as Haptics from 'expo-haptics';
 
 import { useActiveAlerts, useCreateAlert, useDeleteAlert } from '../../hooks/useAlerts';
 import { getTourEnded, replayCoachTips, subscribeReplayEnded, subscribeTourEnded, useChartCoach, type CoachStep, type TourEnded } from '../../lib/coachMarks';
+import { scrollOffsetForTarget, targetNeedsScroll, type Rect } from '../../lib/coachSpotlight';
+import { measureCoachTarget, measureView, registerCoachTarget } from '../../lib/coachTargets';
 import { usePushSnapshot } from '../../lib/usePushNotifications';
 import {
   claimCardPresentation,
@@ -72,6 +75,7 @@ export default function AnalyzeScreen() {
   const isGuest = Platform.OS === 'web' && !user;
   const onboardingExperience = useOnboardingStore((s) => s.answers.experienceLevel);
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
+  const safeInsets = useSafeAreaInsets();
   const chartHeight = windowHeight < 900 ? 250 : 320;
 
   const { data: profileData } = useQuery({
@@ -90,6 +94,21 @@ export default function AnalyzeScreen() {
   const isNative = Platform.OS !== 'web';
   const pushState = usePushSnapshot();
   const markCoachRef = useRef<(step: CoachStep) => void>(() => {});
+  const scrollRef = useRef<ScrollView>(null);
+  const chartRef = useRef<View>(null);
+  const symbolRef = useRef<View>(null);
+  const intervalRef = useRef<View>(null);
+  const atlasRef = useRef<View>(null);
+  const scrollOffset = useRef(0);
+  const lastScrollMeasure = useRef(0);
+  const levelLocalRef = useRef<Rect | null>(null);
+  const scrolledForTip = useRef<CoachStep | null>(null);
+  const tipStarted = useRef(0);
+  const scrollSettled = useRef<(() => void) | null>(null);
+  const [levelLocalRect, setLevelLocalRect] = useState<Rect | null>(null);
+  const [coachRect, setCoachRect] = useState<Rect | null>(null);
+  const [coachDim, setCoachDim] = useState(false);
+  const [coachLayoutTick, setCoachLayoutTick] = useState(0);
   const [tourEnded, setTourEnded] = useState<TourEnded | null>(null);
   const skipCardForReplay = useRef(false);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
@@ -672,11 +691,116 @@ export default function AnalyzeScreen() {
     }, [askReady, tourEnded])
   );
 
+  levelLocalRef.current = levelLocalRect;
+
+  useEffect(() => {
+    const stop = [
+      registerCoachTarget('ticker', symbolRef),
+      registerCoachTarget('timeframe', intervalRef),
+      registerCoachTarget('atlas', atlasRef),
+    ];
+    return () => stop.forEach((fn) => fn());
+  }, []);
+
+  const onHighlightRect = useCallback((rect: Rect | null) => {
+    levelLocalRef.current = rect;
+    setLevelLocalRect((prev) => {
+      if (!rect && !prev) return prev;
+      if (
+        rect &&
+        prev &&
+        rect.x === prev.x &&
+        rect.y === prev.y &&
+        rect.width === prev.width &&
+        rect.height === prev.height
+      ) {
+        return prev;
+      }
+      return rect;
+    });
+  }, []);
+
+  const bumpCoachLayout = useCallback(() => setCoachLayoutTick((tick) => tick + 1), []);
+
+  useEffect(() => {
+    tipStarted.current = Date.now();
+    scrolledForTip.current = null;
+  }, [coach.bubble]);
+
+  useEffect(() => {
+    const step = coach.bubble;
+    if (!step) {
+      setCoachRect(null);
+      setCoachDim(false);
+      return undefined;
+    }
+    let cancelled = false;
+    const measure = async (): Promise<Rect | null> => {
+      if (step === 'levels') {
+        const origin = await measureView(chartRef.current);
+        const local = levelLocalRef.current;
+        if (!origin || !local) return null;
+        return {
+          x: origin.x + local.x,
+          y: origin.y + local.y,
+          width: local.width,
+          height: local.height,
+        };
+      }
+      return measureCoachTarget(step);
+    };
+    void (async () => {
+      let rect = await measure();
+      if (cancelled) return;
+      const scrollInsets = { top: safeInsets.top, bottom: safeInsets.bottom };
+      if (rect && targetNeedsScroll(rect, windowHeight, scrollInsets) && scrolledForTip.current !== step) {
+        scrolledForTip.current = step;
+        scrollRef.current?.scrollTo({
+          y: scrollOffsetForTarget(scrollOffset.current, rect.y, windowHeight),
+          animated: true,
+        });
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            scrollSettled.current = null;
+            resolve();
+          }, 400);
+          scrollSettled.current = () => {
+            clearTimeout(timer);
+            scrollSettled.current = null;
+            resolve();
+          };
+        });
+        if (cancelled) return;
+        rect = await measure();
+      }
+      const deadline = tipStarted.current + 1000;
+      while (!cancelled && !rect && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        rect = await measure();
+      }
+      if (cancelled) return;
+      if (!rect) {
+        if (Date.now() >= deadline) {
+          console.warn('[coach] target not measurable', step);
+          setCoachDim(false);
+          setCoachRect(null);
+        }
+        return;
+      }
+      setCoachRect(rect);
+      setCoachDim(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [coach.bubble, coachLayoutTick, levelLocalRect, safeInsets.bottom, safeInsets.top, windowHeight, windowWidth]);
+
   // At 360dp a web guest's badge ("Free try used") plus the logo leaves no room
   // for a 22px icon in the header. That case uses the interval row instead.
   const tipsBesideBadge = !(isGuest && windowWidth <= 360);
   const showTipsButton = !coach.bubble;
   const startTipsReplay = () => {
+    if (coach.bubble) return;
     setSelectedLevelId(null);
     setFreshnessSheet(null);
     setShowSymbolSearch(false);
@@ -699,9 +823,22 @@ export default function AnalyzeScreen() {
           )}
           
           <ScrollView
+            ref={scrollRef}
             style={styles.scrollView}
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onScroll={(event) => {
+              scrollOffset.current = event.nativeEvent.contentOffset.y;
+              const now = Date.now();
+              if (now - lastScrollMeasure.current < 50) return;
+              lastScrollMeasure.current = now;
+              if (coach.bubble) setCoachLayoutTick((tick) => tick + 1);
+            }}
+            onMomentumScrollEnd={() => {
+              scrollSettled.current?.();
+              if (coach.bubble) setCoachLayoutTick((tick) => tick + 1);
+            }}
           >
         {/* Email Verification Banner - persistent reminder */}
         {!!user && !isEmailVerified && <EmailVerificationBanner variant="banner" />}
@@ -783,6 +920,7 @@ export default function AnalyzeScreen() {
 
         {/* Symbol Selector */}
         <CoachTargetOutline active={coach.bubble === 'ticker'} radius={borderRadius.lg}>
+        <View ref={symbolRef} collapsable={false} onLayout={bumpCoachLayout}>
         <TouchableOpacity
           style={styles.symbolSelector}
           onPress={() => setShowSymbolSearch(true)}
@@ -811,6 +949,7 @@ export default function AnalyzeScreen() {
           </View>
           <Text style={styles.selectorArrow}>▼</Text>
         </TouchableOpacity>
+        </View>
         </CoachTargetOutline>
 
         {chartFreshness ? (
@@ -824,7 +963,12 @@ export default function AnalyzeScreen() {
 
         {/* Interval Selector */}
         <View style={tipsBesideBadge ? undefined : styles.intervalRow}>
-        <View style={tipsBesideBadge ? undefined : styles.intervalFlex}>
+        <View
+          ref={intervalRef}
+          collapsable={false}
+          onLayout={bumpCoachLayout}
+          style={tipsBesideBadge ? undefined : styles.intervalFlex}
+        >
         <CoachTargetOutline active={coach.bubble === 'timeframe'} radius={borderRadius.md}>
         <ScrollView
           horizontal
@@ -926,6 +1070,7 @@ export default function AnalyzeScreen() {
               onChange={setChartView}
               onReset={() => setChartView(null)}
             >
+            <View ref={chartRef} collapsable={false} onLayout={bumpCoachLayout}>
             <StockChart
               data={viewChartData}
               symbol={selectedSymbol}
@@ -953,7 +1098,9 @@ export default function AnalyzeScreen() {
                 markCoachRef.current('levels');
                 setSelectedLevelId(id);
               }}
+              onHighlightRect={onHighlightRect}
             />
+            </View>
             </ChartViewport>
           )}
           {levelsUnavailable ? (
@@ -1035,7 +1182,7 @@ export default function AnalyzeScreen() {
         {!(isGuest && analyzeLocked) && (
         <View style={styles.aiSection}>
           <CoachTargetOutline active={coach.bubble === 'atlas'} radius={borderRadius.lg}>
-          <View style={styles.ctaWrap}>
+          <View ref={atlasRef} collapsable={false} onLayout={bumpCoachLayout} style={styles.ctaWrap}>
             <Button
               title={
                 isAnalyzing
@@ -1346,7 +1493,14 @@ export default function AnalyzeScreen() {
                 : undefined
             }
           />
-          <ChartCoachMarks step={coach.bubble} onSkip={coach.skip} onNext={coach.next} />
+          <CoachSpotlight
+            visible={!!coach.bubble}
+            rect={coach.bubble && coachDim ? coachRect : null}
+            targetRect={coach.bubble ? coachRect : null}
+            insets={{ top: safeInsets.top, bottom: 56 + safeInsets.bottom }}
+          >
+            <ChartCoachMarks step={coach.bubble} onSkip={coach.skip} onNext={coach.next} />
+          </CoachSpotlight>
           <NotificationAskCard
             visible={!!askCard}
             canAskAgain={askCard?.canAskAgain ?? true}
