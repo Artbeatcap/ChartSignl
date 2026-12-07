@@ -1,7 +1,8 @@
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Button, ProgressIndicator } from '../../components';
+import { ProgressIndicator } from '../../components';
+import { useAutoAdvance } from '../../lib/useAutoAdvance';
 import { useOnboardingStore } from '../../store/onboardingStore';
 import { colors, typography, spacing, borderRadius, shadows } from '../../theme';
 import type { TradingStyle } from '@chartsignl/core';
@@ -10,10 +11,7 @@ import { MARKET_DATA_DELAY_MINUTES, TRADING_STYLE_OPTIONS } from '@chartsignl/co
 export default function StyleScreen() {
   const router = useRouter();
   const { answers, setTradingStyle } = useOnboardingStore();
-
-  const handleContinue = () => {
-    router.push('/(onboarding)/experience');
-  };
+  const { advance, pending } = useAutoAdvance(() => router.push('/(onboarding)/experience'));
 
   return (
     <SafeAreaView style={styles.container}>
@@ -49,7 +47,10 @@ export default function StyleScreen() {
                 styles.optionCard,
                 answers.tradingStyle === style.value && styles.optionCardSelected,
               ]}
-              onPress={() => setTradingStyle(style.value)}
+              onPress={() => advance(() => setTradingStyle(style.value))}
+              disabled={pending}
+              accessibilityRole="button"
+              accessibilityHint="Selects this answer and goes to the next question"
               activeOpacity={0.7}
             >
               <Text style={styles.optionEmoji}>{style.emoji}</Text>
@@ -78,17 +79,6 @@ export default function StyleScreen() {
           ))}
         </View>
           </ScrollView>
-
-          {/* Bottom CTA */}
-          <View style={styles.bottomSection}>
-            <Button
-              title="Continue"
-              onPress={handleContinue}
-              size="lg"
-              fullWidth
-              disabled={!answers.tradingStyle}
-            />
-          </View>
         </View>
       </View>
     </SafeAreaView>

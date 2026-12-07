@@ -1,7 +1,8 @@
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Button, ProgressIndicator } from '../../components';
+import { ProgressIndicator } from '../../components';
+import { useAutoAdvance } from '../../lib/useAutoAdvance';
 import { useOnboardingStore } from '../../store/onboardingStore';
 import { colors, typography, spacing, borderRadius, shadows } from '../../theme';
 import { EXPERIENCE_LEVEL_OPTIONS } from '@chartsignl/core';
@@ -9,10 +10,7 @@ import { EXPERIENCE_LEVEL_OPTIONS } from '@chartsignl/core';
 export default function ExperienceScreen() {
   const router = useRouter();
   const { answers, setExperienceLevel } = useOnboardingStore();
-
-  const handleContinue = () => {
-    router.push('/(onboarding)/stress-reducer');
-  };
+  const { advance, pending } = useAutoAdvance(() => router.push('/(onboarding)/stress-reducer'));
 
   return (
     <SafeAreaView style={styles.container}>
@@ -48,7 +46,10 @@ export default function ExperienceScreen() {
                 styles.optionCard,
                 answers.experienceLevel === level.value && styles.optionCardSelected,
               ]}
-              onPress={() => setExperienceLevel(level.value)}
+              onPress={() => advance(() => setExperienceLevel(level.value))}
+              disabled={pending}
+              accessibilityRole="button"
+              accessibilityHint="Selects this answer and goes to the next question"
               activeOpacity={0.7}
             >
               <Text style={styles.optionEmoji}>{level.emoji}</Text>
@@ -72,17 +73,6 @@ export default function ExperienceScreen() {
           ))}
         </View>
           </ScrollView>
-
-          {/* Bottom CTA */}
-          <View style={styles.bottomSection}>
-            <Button
-              title="Continue"
-              onPress={handleContinue}
-              size="lg"
-              fullWidth
-              disabled={!answers.experienceLevel}
-            />
-          </View>
         </View>
       </View>
     </SafeAreaView>

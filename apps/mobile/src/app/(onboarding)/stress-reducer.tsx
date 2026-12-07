@@ -1,7 +1,8 @@
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Button, ProgressIndicator } from '../../components';
+import { ProgressIndicator } from '../../components';
+import { useAutoAdvance } from '../../lib/useAutoAdvance';
 import { useOnboardingStore } from '../../store/onboardingStore';
 import { colors, typography, spacing, borderRadius, shadows } from '../../theme';
 import { STRESS_REDUCER_OPTIONS } from '@chartsignl/core';
@@ -9,8 +10,9 @@ import { STRESS_REDUCER_OPTIONS } from '@chartsignl/core';
 export default function StressReducerScreen() {
   const router = useRouter();
   const { answers, setStressReducer } = useOnboardingStore();
+  const { advance, pending } = useAutoAdvance(() => router.push('/(onboarding)/account'));
 
-  const handleContinue = () => {
+  const skip = () => {
     router.push('/(onboarding)/account');
   };
 
@@ -48,7 +50,10 @@ export default function StressReducerScreen() {
                 styles.optionCard,
                 answers.stressReducer === option.value && styles.optionCardSelected,
               ]}
-              onPress={() => setStressReducer(option.value)}
+              onPress={() => advance(() => setStressReducer(option.value))}
+              disabled={pending}
+              accessibilityRole="button"
+              accessibilityHint="Selects this answer and goes to the next question"
               activeOpacity={0.7}
             >
               <Text style={styles.optionEmoji}>{option.emoji}</Text>
@@ -72,14 +77,7 @@ export default function StressReducerScreen() {
 
           {/* Bottom CTA */}
           <View style={styles.bottomSection}>
-            <Button
-              title="Almost done"
-              onPress={handleContinue}
-              size="lg"
-              fullWidth
-              disabled={!answers.stressReducer}
-            />
-            <TouchableOpacity onPress={handleContinue}>
+            <TouchableOpacity onPress={skip}>
               <Text style={styles.skipText}>Skip for now</Text>
             </TouchableOpacity>
           </View>
