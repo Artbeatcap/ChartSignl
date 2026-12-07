@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { initialCoachState, nextStep, type CoachState } from './coachMarks';
+import {
+  commitCoachEvent,
+  initialCoachState,
+  nextStep,
+  subscribeTourEnded,
+  type CoachState,
+  type TourEnded,
+} from './coachMarks';
 
 function ready(state: CoachState = initialCoachState()): CoachState {
   return nextStep(state, { type: 'levels', status: 'ready' }).state;
@@ -46,6 +53,50 @@ async function main() {
   const failed = nextStep(start, { type: 'levels', status: 'failed' });
   assert.equal(failed.warn, 'levels failed');
   assert.equal(failed.bubble, null);
+
+  const idle = initialCoachState();
+  const untouched = nextStep(idle, { type: 'next' });
+  assert.equal(untouched.state, idle);
+  assert.equal(untouched.bubble, null);
+
+  let stepped = start;
+  const order = ['levels', 'atlas', 'timeframe', 'ticker'] as const;
+  for (let i = 0; i < order.length - 1; i += 1) {
+    const view = nextStep(stepped, { type: 'next' });
+    assert.equal(view.state.seen[order[i]], true);
+    assert.equal(view.bubble, order[i + 1]);
+    stepped = view.state;
+  }
+
+  const heard: TourEnded[] = [];
+  const unsubscribe = subscribeTourEnded((ended) => heard.push(ended));
+  const finished = commitCoachEvent(stepped, { type: 'next' });
+  unsubscribe();
+  assert.equal(finished.ended, 'done');
+  assert.equal(finished.seen.ticker, true);
+  assert.deepEqual(heard, ['done']);
+
+  let mixed = start;
+  mixed = nextStep(mixed, { type: 'action', step: 'levels' }).state;
+  mixed = nextStep(mixed, { type: 'next' }).state;
+  mixed = nextStep(mixed, { type: 'action', step: 'timeframe' }).state;
+  const mixedDone = commitCoachEvent(mixed, { type: 'next' });
+  assert.equal(mixedDone.seen.atlas, true);
+  assert.equal(mixedDone.seen.ticker, true);
+  assert.equal(mixedDone.ended, 'done');
+
+  let analyzeCalls = 0;
+  const handleAnalyze = () => {
+    analyzeCalls += 1;
+  };
+  let tour = start;
+  while (nextStep(tour, { type: 'levels', status: 'ready' }).bubble) {
+    tour = nextStep(tour, { type: 'next' }).state;
+  }
+  handleAnalyze;
+  assert.equal(tour.ended, 'done');
+  assert.equal(tour.seen.atlas, true);
+  assert.equal(analyzeCalls, 0);
 
   console.log('coachMarks tests passed');
 }

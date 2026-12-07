@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, View, Text, StyleSheet, Platform, Pressable } from 'react-native';
 import Svg, { Rect, Line as SvgLine, G, Path, Text as SvgText } from 'react-native-svg';
 import type {
   MarketDataPoint,
@@ -38,6 +38,8 @@ interface StockChartProps {
   showPrediction?: boolean;
   /** Called with the level id when a level line or its price tag is tapped. */
   onLevelPress?: (levelId: string) => void;
+  /** Level to draw thicker, with a teal glow, while a coach tip points at it. */
+  highlightLevelId?: string | null;
 }
 
 // Improved date formatting functions
@@ -338,7 +340,9 @@ export function StockChart({
   expectedChangePct,
   showPrediction = false,
   onLevelPress,
+  highlightLevelId = null,
 }: StockChartProps) {
+  const highlightPulse = useHighlightPulse(!!highlightLevelId);
   // Calculate domain for Y axis
   const { minPrice, maxPrice } = useMemo(() => {
     if (data.length === 0) return { minPrice: 0, maxPrice: 100 };
@@ -473,6 +477,8 @@ export function StockChart({
     expectedChangePct,
     showPrediction,
     onLevelPress,
+    highlightLevelId,
+    highlightPulse,
   };
 
   const legend =
@@ -557,6 +563,82 @@ function ChartFrame({
 const LEVEL_LINE_DASH = '2,4';
 const LEVEL_LINE_WIDTH = 1.5;
 const LEVEL_LINE_OPACITY = 0.45;
+const COACH_TEAL = '#14B8A6';
+
+function useHighlightPulse(active: boolean): number {
+  const value = useRef(new Animated.Value(0.35)).current;
+  const [pulse, setPulse] = useState(0.35);
+
+  useEffect(() => {
+    if (!active) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(value, { toValue: 1, duration: 750, useNativeDriver: false }),
+        Animated.timing(value, { toValue: 0.35, duration: 750, useNativeDriver: false }),
+      ])
+    );
+    const id = value.addListener(({ value: next }) => setPulse(next));
+    loop.start();
+    return () => {
+      loop.stop();
+      value.removeListener(id);
+    };
+  }, [active, value]);
+
+  return pulse;
+}
+
+function LevelLines({
+  levels,
+  color,
+  priceToY,
+  x1,
+  x2,
+  highlightLevelId,
+  highlightPulse,
+}: {
+  levels: AILevel[];
+  color: string;
+  priceToY: (price: number) => number;
+  x1: number;
+  x2: number;
+  highlightLevelId?: string | null;
+  highlightPulse: number;
+}) {
+  return (
+    <>
+      {levels.map((level) => {
+        const y = priceToY(level.price);
+        const highlighted = level.id === highlightLevelId;
+        return (
+          <G key={`${color}-${level.id}`}>
+            {highlighted ? (
+              <SvgLine
+                x1={x1}
+                y1={y}
+                x2={x2}
+                y2={y}
+                stroke={COACH_TEAL}
+                strokeWidth={8}
+                strokeOpacity={0.2 + highlightPulse * 0.45}
+              />
+            ) : null}
+            <SvgLine
+              x1={x1}
+              y1={y}
+              x2={x2}
+              y2={y}
+              stroke={highlighted ? COACH_TEAL : color}
+              strokeWidth={highlighted ? LEVEL_LINE_WIDTH + 1.5 : LEVEL_LINE_WIDTH}
+              strokeDasharray={highlighted ? undefined : LEVEL_LINE_DASH}
+              strokeOpacity={highlighted ? 1 : LEVEL_LINE_OPACITY}
+            />
+          </G>
+        );
+      })}
+    </>
+  );
+}
 const LEVEL_TAG_CHAR_WIDTH = 5.4;
 const LEVEL_TAG_GAP = 4;
 
@@ -597,6 +679,8 @@ interface SimpleCandlestickChartProps {
   showPrediction?: boolean;
   /** Called with the level id when a level line or its price tag is tapped. */
   onLevelPress?: (levelId: string) => void;
+  highlightLevelId?: string | null;
+  highlightPulse?: number;
 }
 
 function SimpleCandlestickChart({
@@ -616,6 +700,8 @@ function SimpleCandlestickChart({
   expectedChangePct,
   showPrediction = false,
   onLevelPress,
+  highlightLevelId = null,
+  highlightPulse = 1,
 }: SimpleCandlestickChartProps) {
   const svgHeight = height - X_AXIS_HEIGHT;
   const chartHeight = svgHeight - 10;
@@ -861,38 +947,24 @@ function SimpleCandlestickChart({
         )}
 
         {/* 6 — level lines (always on top of price layers) */}
-        {supportLevels.map((level) => {
-          const y = priceToY(level.price);
-          return (
-            <SvgLine
-              key={`support-${level.id}`}
-              x1={CHART_LEFT_MARGIN}
-              y1={y}
-              x2={rightEdge}
-              y2={y}
-              stroke={CHART_COLORS.support}
-              strokeWidth={LEVEL_LINE_WIDTH}
-              strokeDasharray={LEVEL_LINE_DASH}
-              strokeOpacity={LEVEL_LINE_OPACITY}
-            />
-          );
-        })}
-        {resistanceLevels.map((level) => {
-          const y = priceToY(level.price);
-          return (
-            <SvgLine
-              key={`resistance-${level.id}`}
-              x1={CHART_LEFT_MARGIN}
-              y1={y}
-              x2={rightEdge}
-              y2={y}
-              stroke={CHART_COLORS.resistance}
-              strokeWidth={LEVEL_LINE_WIDTH}
-              strokeDasharray={LEVEL_LINE_DASH}
-              strokeOpacity={LEVEL_LINE_OPACITY}
-            />
-          );
-        })}
+        <LevelLines
+          levels={supportLevels}
+          color={CHART_COLORS.support}
+          priceToY={priceToY}
+          x1={CHART_LEFT_MARGIN}
+          x2={rightEdge}
+          highlightLevelId={highlightLevelId}
+          highlightPulse={highlightPulse}
+        />
+        <LevelLines
+          levels={resistanceLevels}
+          color={CHART_COLORS.resistance}
+          priceToY={priceToY}
+          x1={CHART_LEFT_MARGIN}
+          x2={rightEdge}
+          highlightLevelId={highlightLevelId}
+          highlightPulse={highlightPulse}
+        />
 
         {/* 6b — price tags at the right edge of each level line */}
         <LevelTags
@@ -900,6 +972,8 @@ function SimpleCandlestickChart({
           resistanceLevels={resistanceLevels}
           priceToY={priceToY}
           rightEdge={rightEdge}
+          highlightLevelId={highlightLevelId}
+          highlightPulse={highlightPulse}
         />
 
         {/* 7 — prediction overlay */}
@@ -926,6 +1000,7 @@ function SimpleCandlestickChart({
         rightEdge={rightEdge}
         leftEdge={CHART_LEFT_MARGIN}
         onLevelPress={onLevelPress}
+        highlightLevelId={highlightLevelId}
       />
 
       {/* X-axis outside and below SVG */}
@@ -967,6 +1042,8 @@ interface SimpleLineChartProps {
   showPrediction?: boolean;
   /** Called with the level id when a level line or its price tag is tapped. */
   onLevelPress?: (levelId: string) => void;
+  highlightLevelId?: string | null;
+  highlightPulse?: number;
 }
 
 const X_AXIS_HEIGHT = 22;
@@ -990,6 +1067,8 @@ function SimpleLineChart({
   expectedChangePct,
   showPrediction = false,
   onLevelPress,
+  highlightLevelId = null,
+  highlightPulse = 1,
 }: SimpleLineChartProps) {
   const chartSvgHeight = height - X_AXIS_HEIGHT;
   const tagGutter = levelTagGutter(supportLevels, resistanceLevels);
@@ -1175,39 +1254,32 @@ function SimpleLineChart({
               ) : null;
             })()}
 
-          {supportLevels.map((level) => (
-            <SvgLine
-              key={`support-${level.id}`}
-              x1={CHART_LEFT_MARGIN}
-              y1={priceToY(level.price)}
-              x2={rightEdge}
-              y2={priceToY(level.price)}
-              stroke={CHART_COLORS.support}
-              strokeWidth={LEVEL_LINE_WIDTH}
-              strokeDasharray={LEVEL_LINE_DASH}
-              strokeOpacity={LEVEL_LINE_OPACITY}
-            />
-          ))}
-
-          {resistanceLevels.map((level) => (
-            <SvgLine
-              key={`resistance-${level.id}`}
-              x1={CHART_LEFT_MARGIN}
-              y1={priceToY(level.price)}
-              x2={rightEdge}
-              y2={priceToY(level.price)}
-              stroke={CHART_COLORS.resistance}
-              strokeWidth={LEVEL_LINE_WIDTH}
-              strokeDasharray={LEVEL_LINE_DASH}
-              strokeOpacity={LEVEL_LINE_OPACITY}
-            />
-          ))}
+          <LevelLines
+            levels={supportLevels}
+            color={CHART_COLORS.support}
+            priceToY={priceToY}
+            x1={CHART_LEFT_MARGIN}
+            x2={rightEdge}
+            highlightLevelId={highlightLevelId}
+            highlightPulse={highlightPulse}
+          />
+          <LevelLines
+            levels={resistanceLevels}
+            color={CHART_COLORS.resistance}
+            priceToY={priceToY}
+            x1={CHART_LEFT_MARGIN}
+            x2={rightEdge}
+            highlightLevelId={highlightLevelId}
+            highlightPulse={highlightPulse}
+          />
 
           <LevelTags
             supportLevels={supportLevels}
             resistanceLevels={resistanceLevels}
             priceToY={priceToY}
             rightEdge={rightEdge}
+            highlightLevelId={highlightLevelId}
+            highlightPulse={highlightPulse}
           />
 
           {hasPrediction && (() => {
@@ -1263,6 +1335,7 @@ function SimpleLineChart({
           rightEdge={rightEdge}
           leftEdge={CHART_LEFT_MARGIN}
           onLevelPress={onLevelPress}
+          highlightLevelId={highlightLevelId}
         />
       </View>
 
@@ -1331,14 +1404,15 @@ function separatedYs(ys: number[], minGap: number): number[] {
 }
 
 /** Tap band for each line. Bands meet at the midpoint, so a close pair does not share one target. */
-function lineHitBands(ys: number[]): { top: number; height: number }[] {
+function lineHitBands(ys: number[], wideIndex = -1): { top: number; height: number }[] {
   const order = ys.map((y, i) => ({ y, i })).sort((a, b) => a.y - b.y);
   const bands = new Array<{ top: number; height: number }>(ys.length);
   order.forEach((item, sorted) => {
     const prev = order[sorted - 1];
     const next = order[sorted + 1];
-    let top = item.y - LEVEL_HIT_HALF_HEIGHT;
-    let bottom = item.y + LEVEL_HIT_HALF_HEIGHT;
+    const half = item.i === wideIndex ? LEVEL_HIT_HALF_HEIGHT * 2 : LEVEL_HIT_HALF_HEIGHT;
+    let top = item.y - half;
+    let bottom = item.y + half;
     if (prev) top = Math.max(top, (prev.y + item.y) / 2);
     if (next) bottom = Math.min(bottom, (item.y + next.y) / 2);
     bands[item.i] = { top, height: Math.max(0, bottom - top) };
@@ -1378,11 +1452,15 @@ function LevelTags({
   resistanceLevels,
   priceToY,
   rightEdge,
+  highlightLevelId = null,
+  highlightPulse = 1,
 }: {
   supportLevels: AILevel[];
   resistanceLevels: AILevel[];
   priceToY: (price: number) => number;
   rightEdge: number;
+  highlightLevelId?: string | null;
+  highlightPulse?: number;
 }) {
   const tags = levelMarks(supportLevels, resistanceLevels, priceToY);
 
@@ -1391,15 +1469,29 @@ function LevelTags({
       {tags.map((tag) => {
         const width = levelTagWidth(tag.text);
         const x = rightEdge + LEVEL_TAG_GAP;
+        const highlighted = tag.level.id === highlightLevelId;
         return (
           <G key={`tag-${tag.prefix}-${tag.level.id}`}>
+            {highlighted ? (
+              <Rect
+                x={x - 3}
+                y={tag.tagY - LEVEL_TAG_HEIGHT / 2 - 3}
+                width={width + 6}
+                height={LEVEL_TAG_HEIGHT + 6}
+                rx={6}
+                fill="none"
+                stroke={COACH_TEAL}
+                strokeWidth={2}
+                strokeOpacity={0.35 + highlightPulse * 0.65}
+              />
+            ) : null}
             <Rect
               x={x}
               y={tag.tagY - LEVEL_TAG_HEIGHT / 2}
               width={width}
               height={LEVEL_TAG_HEIGHT}
               rx={4}
-              fill={tag.color}
+              fill={highlighted ? COACH_TEAL : tag.color}
             />
             <SvgText
               x={x + width / 2}
@@ -1430,6 +1522,7 @@ function LevelPressOverlays({
   rightEdge,
   leftEdge,
   onLevelPress,
+  highlightLevelId = null,
 }: {
   supportLevels: AILevel[];
   resistanceLevels: AILevel[];
@@ -1437,10 +1530,12 @@ function LevelPressOverlays({
   rightEdge: number;
   leftEdge: number;
   onLevelPress?: (levelId: string) => void;
+  highlightLevelId?: string | null;
 }) {
   if (!onLevelPress) return null;
   const marks = levelMarks(supportLevels, resistanceLevels, priceToY);
-  const bands = lineHitBands(marks.map((mark) => mark.y));
+  const wideIndex = marks.findIndex((mark) => mark.level.id === highlightLevelId);
+  const bands = lineHitBands(marks.map((mark) => mark.y), wideIndex);
   const lineWidth = Math.max(0, rightEdge - leftEdge);
 
   return (

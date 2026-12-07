@@ -19,6 +19,7 @@ import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, SymbolSearch, StockChart, ChartViewport, EmailVerificationBanner, PredictionSummary, DataFreshnessBadge, DataFreshnessSheet, LevelDetailSheet } from '../../components';
 import { ChartCoachMarks } from '../../components/ChartCoachMarks';
+import { CoachTargetOutline } from '../../components/CoachTargetOutline';
 import { NotificationAskCard } from '../../components/NotificationAskCard';
 import {
   InfoButton,
@@ -744,6 +745,7 @@ export default function AnalyzeScreen() {
         </View>
 
         {/* Symbol Selector */}
+        <CoachTargetOutline active={coach.bubble === 'ticker'} radius={borderRadius.lg}>
         <TouchableOpacity
           style={styles.symbolSelector}
           onPress={() => setShowSymbolSearch(true)}
@@ -772,6 +774,7 @@ export default function AnalyzeScreen() {
           </View>
           <Text style={styles.selectorArrow}>▼</Text>
         </TouchableOpacity>
+        </CoachTargetOutline>
 
         {chartFreshness ? (
           <View style={styles.freshnessRow}>
@@ -783,6 +786,7 @@ export default function AnalyzeScreen() {
         ) : null}
 
         {/* Interval Selector */}
+        <CoachTargetOutline active={coach.bubble === 'timeframe'} radius={borderRadius.md}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -815,6 +819,7 @@ export default function AnalyzeScreen() {
             </TouchableOpacity>
           ))}
         </ScrollView>
+        </CoachTargetOutline>
 
         {/* View Type Toggle */}
         <View style={styles.viewToggle}>
@@ -884,6 +889,14 @@ export default function AnalyzeScreen() {
               projectedPath={prediction?.projectedPath}
               expectedChangePct={prediction?.expectedChangePct}
               showPrediction={showPredictionOverlay && !!prediction && chartShowsLatest}
+              highlightLevelId={
+                coach.bubble === 'levels'
+                  ? closestLevelId(
+                      [...chartSupportLevels, ...chartResistanceLevels],
+                      currentPrice
+                    )
+                  : null
+              }
               onLevelPress={(id) => {
                 markCoachRef.current('levels');
                 setSelectedLevelId(id);
@@ -969,6 +982,7 @@ export default function AnalyzeScreen() {
             gets one signup prompt: the card below, not a second button here. */}
         {!(isGuest && analyzeLocked) && (
         <View style={styles.aiSection}>
+          <CoachTargetOutline active={coach.bubble === 'atlas'} radius={borderRadius.lg}>
           <View style={styles.ctaWrap}>
             <Button
               title={
@@ -992,6 +1006,7 @@ export default function AnalyzeScreen() {
               testID="atlas-analyze-cta"
             />
           </View>
+          </CoachTargetOutline>
           {errorMessage && (
             <View style={styles.errorBanner}>
               <Text style={styles.errorText}>⚠️ {errorMessage}</Text>
@@ -1279,7 +1294,7 @@ export default function AnalyzeScreen() {
                 : undefined
             }
           />
-          <ChartCoachMarks step={coach.bubble} onSkip={coach.skip} />
+          <ChartCoachMarks step={coach.bubble} onSkip={coach.skip} onNext={coach.next} />
           <NotificationAskCard
             visible={!!askCard}
             canAskAgain={askCard?.canAskAgain ?? true}
@@ -1365,6 +1380,13 @@ function tradeIdeaLevelRoles(analysis: EnhancedAIAnalysis): Map<string, 'entry' 
     assign(idea.targetLevelId, 'target');
   }
   return roles;
+}
+
+function closestLevelId(levels: { id: string; price: number }[], price: number): string | null {
+  if (levels.length === 0 || price <= 0) return null;
+  return levels.reduce((best, level) =>
+    Math.abs(level.price - price) < Math.abs(best.price - price) ? level : best
+  ).id;
 }
 
 /** Closest level to price: highest support, lowest resistance. */

@@ -21,19 +21,19 @@ const ENDED_KEY = 'chartsignl.coach.v1.ended';
 export const COACH_COPY: Record<CoachStep, { title: string; body: string }> = {
   levels: {
     title: 'Tap a level',
-    body: 'Tap a support or resistance line to see why that price matters.',
+    body: 'Tap the highlighted line or its price tag to see why that price matters.',
   },
   atlas: {
     title: 'Ask Atlas',
-    body: 'Atlas reads these levels and tells you whether they set up a trade.',
+    body: 'Atlas reads these levels and tells you whether they set up a trade. Tap Ask Atlas whenever you want a read.',
   },
   timeframe: {
     title: 'Change the timeframe',
-    body: 'Switch the range to match how you trade.',
+    body: 'Switch the range to match how you trade. The levels recalculate.',
   },
   ticker: {
     title: 'Pick your own ticker',
-    body: 'Search any symbol. The chart and its levels follow.',
+    body: 'Tap the symbol to search any stock or ETF.',
   },
 };
 
@@ -53,6 +53,7 @@ export type CoachEvent =
   | { type: 'search'; open: boolean }
   | { type: 'analysis'; present: boolean }
   | { type: 'action'; step: CoachStep }
+  | { type: 'next' }
   | { type: 'skip' };
 
 export interface CoachView {
@@ -80,7 +81,10 @@ function visibleBubble(state: CoachState): CoachStep | null {
 }
 
 export function nextStep(state: CoachState, event: CoachEvent): CoachView {
-  if (state.ended && (event.type === 'action' || event.type === 'skip')) {
+  if (event.type === 'next' && !visibleBubble(state)) {
+    return { state, bubble: null, warn: null };
+  }
+  if (state.ended && (event.type === 'action' || event.type === 'skip' || event.type === 'next')) {
     return { state, bubble: null, warn: null };
   }
 
@@ -112,6 +116,11 @@ export function nextStep(state: CoachState, event: CoachEvent): CoachView {
     case 'action':
       next.seen[event.step] = true;
       break;
+    case 'next': {
+      const current = visibleBubble(state);
+      if (current) next.seen[current] = true;
+      break;
+    }
     case 'skip':
       next.ended = 'skipped';
       break;
@@ -124,6 +133,15 @@ export function nextStep(state: CoachState, event: CoachEvent): CoachView {
   }
 
   return { state: next, bubble: visibleBubble(next), warn };
+}
+
+/** Apply one event and tell tour listeners when it ends. Next never runs Atlas. */
+export function commitCoachEvent(state: CoachState, event: CoachEvent): CoachState {
+  const view = nextStep(state, event);
+  if (view.state !== state && state.ended !== view.state.ended && view.state.ended) {
+    emitTourEnded(view.state.ended);
+  }
+  return view.state;
 }
 
 export function applyEnvironment(
@@ -203,7 +221,6 @@ async function persistCoachState(prev: CoachState, next: CoachState): Promise<vo
     }
     if (prev.ended !== next.ended && next.ended) {
       writes.push([ENDED_KEY, next.ended]);
-      emitTourEnded(next.ended);
     }
     if (writes.length > 0) await store.multiSet(writes);
   } catch (error) {
@@ -226,7 +243,13 @@ export function useChartCoach(input: {
   levelsStatus: CoachLevelsStatus;
   sheetOpen: boolean;
   searchOpen: boolean;
-}): { bubble: CoachStep | null; ready: boolean; mark: (step: CoachStep) => void; skip: () => void } {
+}): {
+  bubble: CoachStep | null;
+  ready: boolean;
+  mark: (step: CoachStep) => void;
+  next: () => void;
+  skip: () => void;
+} {
   const [state, setState] = useState(initialCoachState);
   const [hydrated, setHydrated] = useState(false);
 
@@ -257,17 +280,26 @@ export function useChartCoach(input: {
 
   const mark = useCallback((step: CoachStep) => {
     setState((current) => {
-      const next = nextStep(current, { type: 'action', step }).state;
+      const next = commitCoachEvent(current, { type: 'action', step });
       void persistCoachState(current, next);
       return next;
     });
   }, []);
 
+  const next = useCallback(() => {
+    setState((current) => {
+      const visible = applyEnvironment(current, input).state;
+      const advanced = commitCoachEvent(visible, { type: 'next' });
+      void persistCoachState(current, advanced);
+      return advanced;
+    });
+  }, [input]);
+
   const skip = useCallback(() => {
     setState((current) => {
-      const next = nextStep(current, { type: 'skip' }).state;
-      void persistCoachState(current, next);
-      return next;
+      const nextState = commitCoachEvent(current, { type: 'skip' });
+      void persistCoachState(current, nextState);
+      return nextState;
     });
   }, []);
 
@@ -276,6 +308,7 @@ export function useChartCoach(input: {
     bubble: hydrated ? view.bubble : null,
     ready: hydrated,
     mark,
+    next,
     skip,
   };
 }
