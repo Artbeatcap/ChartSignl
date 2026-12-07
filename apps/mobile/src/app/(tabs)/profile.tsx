@@ -12,6 +12,8 @@ import { TRADING_STYLE_OPTIONS } from '@chartsignl/core';
 import { useEffect, useCallback, useState } from 'react';
 import { API_URL } from '../../lib/apiConfig';
 import { getExpoPushToken, unregisterPushToken, usePushNotifications } from '../../lib/usePushNotifications';
+import { requestSystemPermission, resetNotificationCard } from '../../lib/pushPermission';
+import { resetCoachTips } from '../../lib/coachMarks';
 import { pushDebugProbe } from '../../lib/pushDebug';
 import Constants from 'expo-constants';
 
@@ -405,14 +407,34 @@ export default function ProfileScreen() {
         {/* Email Verification Banner */}
         {!isEmailVerified && <EmailVerificationBanner variant="banner" />}
 
-        {Platform.OS !== 'web' && pushState.error && (
+        {Platform.OS !== 'web' &&
+          pushState.permissionStatus != null &&
+          pushState.permissionStatus !== 'granted' && (
+          <TouchableOpacity
+            style={styles.pushBanner}
+            onPress={() => void requestSystemPermission()}
+            accessibilityRole="button"
+          >
+            <Ionicons name="notifications-off-outline" size={18} color={colors.warning} />
+            <Text style={styles.pushBannerText}>
+              Notifications are off. Tap to get price alerts and the morning brief.
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {Platform.OS !== 'web' &&
+          (pushState.permissionStatus == null || pushState.permissionStatus === 'granted') &&
+          pushState.error && (
           <View style={styles.pushBanner}>
             <Ionicons name="notifications-off-outline" size={18} color={colors.warning} />
             <Text style={styles.pushBannerText}>{pushState.error}</Text>
           </View>
         )}
 
-        {Platform.OS !== 'web' && !pushState.error && !pushState.expoPushToken && (
+        {Platform.OS !== 'web' &&
+          (pushState.permissionStatus == null || pushState.permissionStatus === 'granted') &&
+          !pushState.error &&
+          !pushState.expoPushToken && (
           <View style={styles.pushBanner}>
             <Ionicons name="notifications-outline" size={18} color={colors.neutral[600]} />
             <Text style={styles.pushBannerText}>
@@ -535,6 +557,20 @@ export default function ProfileScreen() {
           {renderSettingItem('lock-closed-outline', 'Change Password', handleChangePassword, true)}
           {renderSettingItem('notifications-outline', 'Notifications', handleNotifications, true)}
           {renderSettingItem('information-circle-outline', 'Data & Disclosures', () => router.push('/(settings)/data-disclosures'), false)}
+          {__DEV__ && (
+            <TouchableOpacity
+              style={styles.settingsItem}
+              onPress={() => {
+                void resetCoachTips();
+                void resetNotificationCard();
+              }}
+            >
+              <View style={styles.settingsItemLeft}>
+                <Ionicons name="refresh-outline" size={24} color={colors.neutral[600]} />
+                <Text style={styles.settingsItemText}>Reset tips</Text>
+              </View>
+            </TouchableOpacity>
+          )}
           {__DEV__ && Platform.OS !== 'web' && (
             <TouchableOpacity style={styles.settingsItem} onPress={() => void pushDebugProbe()}>
               <View style={styles.settingsItemLeft}>

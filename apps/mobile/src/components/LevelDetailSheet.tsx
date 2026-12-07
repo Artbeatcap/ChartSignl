@@ -55,6 +55,7 @@ export interface LevelDetailSheetProps {
     active: boolean;
     busy: boolean;
     onToggle: () => void;
+    note?: string | null;
   };
 }
 
@@ -264,6 +265,7 @@ export function LevelDetailSheet({
             </Section>
 
             {alert ? (
+              <View>
               <Pressable
                 onPress={alert.onToggle}
                 disabled={alert.busy}
@@ -282,6 +284,8 @@ export function LevelDetailSheet({
                     : `Alert me when price ${isSupport ? 'falls below' : 'rises above'} $${formatPrice(level.price)}`}
                 </Text>
               </Pressable>
+              {alert.note ? <Text style={styles.alertNote}>{alert.note}</Text> : null}
+              </View>
             ) : null}
 
             <Text style={styles.disclaimer}>
@@ -430,5 +434,6 @@ const styles = StyleSheet.create({
     marginBottom: spacing.lg,
   },
   alertText: { ...typography.bodySm, color: colors.primary[700], fontWeight: '600', flex: 1 },
+  alertNote: { ...typography.bodySm, color: colors.neutral[600], marginTop: spacing.sm },
   disclaimer: { ...typography.labelSm, color: colors.neutral[400], lineHeight: 18 },
 });

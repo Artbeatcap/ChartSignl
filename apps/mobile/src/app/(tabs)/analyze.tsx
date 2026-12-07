@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Animated,
+  AppState,
   View,
   Text,
   StyleSheet,
@@ -14,9 +15,11 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, SymbolSearch, StockChart, ChartViewport, EmailVerificationBanner, PredictionSummary, DataFreshnessBadge, DataFreshnessSheet, LevelDetailSheet } from '../../components';
+import { ChartCoachMarks } from '../../components/ChartCoachMarks';
+import { NotificationAskCard } from '../../components/NotificationAskCard';
 import {
   InfoButton,
   AnalysisEducationFooter,
@@ -40,6 +43,18 @@ import * as SecureStore from 'expo-secure-store';
 import * as Haptics from 'expo-haptics';
 
 import { useActiveAlerts, useCreateAlert, useDeleteAlert } from '../../hooks/useAlerts';
+import { getTourEnded, subscribeTourEnded, useChartCoach, type CoachStep, type TourEnded } from '../../lib/coachMarks';
+import { usePushSnapshot } from '../../lib/usePushNotifications';
+import {
+  claimCardPresentation,
+  commitCardChoice,
+  evaluateNotificationCard,
+  noteFirstLevelsSession,
+  readOsPermission,
+  recordCardShown,
+  releaseCardPresentation,
+  requestSystemPermission,
+} from '../../lib/pushPermission';
 
 const APP_STORE_URL = 'https://apps.apple.com/us/app/chartsignl/id6757512423';
 const PLAY_STORE_URL =
@@ -72,6 +87,35 @@ export default function AnalyzeScreen() {
 
   const activeAlerts = activeAlertsQuery.data ?? [];
   const isNative = Platform.OS !== 'web';
+  const pushState = usePushSnapshot();
+  const markCoachRef = useRef<(step: CoachStep) => void>(() => {});
+  const [tourEnded, setTourEnded] = useState<TourEnded | null>(null);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [askCard, setAskCard] = useState<{
+    timesShown: number;
+    trigger: string;
+    canAskAgain: boolean;
+  } | null>(null);
+  const [levelAlertNote, setLevelAlertNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getTourEnded().then((ended) => {
+      if (!cancelled && ended) setTourEnded(ended);
+    });
+    const unsubscribe = subscribeTourEnded((ended) => setTourEnded(ended));
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      setAppActive(next === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
 
   const [alertFeedback, setAlertFeedback] = useState<{
     message: string;
@@ -239,12 +283,22 @@ export default function AnalyzeScreen() {
 
     try {
       if (existing) {
+        setLevelAlertNote(null);
         await deleteAlertMutation.mutateAsync(existing.id);
         setAlertFeedback({
           message: `Alert removed for ${symbol} at $${formatPrice(level.price)}`,
           tone: 'neutral',
         });
       } else {
+        let granted = pushState.permissionStatus === 'granted';
+        if (!granted) {
+          try {
+            const result = await requestSystemPermission();
+            granted = result === 'granted';
+          } catch (error) {
+            console.error('[PUSH] system request failed', error);
+          }
+        }
         await createAlertMutation.mutateAsync({
           symbol,
           levelPrice: level.price,
@@ -255,9 +309,13 @@ export default function AnalyzeScreen() {
         await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
           // Ignore haptics failures.
         });
+        const savedNote = 'Alert saved. Turn on notifications to be told when it triggers.';
+        setLevelAlertNote(granted ? null : savedNote);
         setAlertFeedback({
-          message: `Alert set for ${symbol} at $${formatPrice(level.price)}`,
-          tone: 'success',
+          message: granted
+            ? `Alert set for ${symbol} at $${formatPrice(level.price)}`
+            : savedNote,
+          tone: granted ? 'success' : 'neutral',
         });
       }
     } catch (e) {
@@ -364,6 +422,9 @@ export default function AnalyzeScreen() {
 
   // Handle symbol selection
   const handleSelectSymbol = (symbol: string, name: string) => {
+    if (symbol.toUpperCase() !== selectedSymbol.toUpperCase()) {
+      markCoachRef.current('ticker');
+    }
     setSelectedSymbol(symbol);
     setSelectedName(name);
     setAiAnalysis(null);
@@ -374,6 +435,7 @@ export default function AnalyzeScreen() {
   // Unified analysis: forecast first, then levels/setups conditioned on the
   // forecast lean so the two outputs stay consistent and never contradict.
   const handleAnalyze = async () => {
+    markCoachRef.current('atlas');
     if (isGuest) {
       if (analyzeLocked) {
         router.push('/(onboarding)/account');
@@ -523,6 +585,82 @@ export default function AnalyzeScreen() {
   const levelsUnavailable =
     chartLayers.levels && !aiAnalysis && safeChartData.length > 0 && levelsQuery.isError;
 
+  const coachLevelsStatus = levelsUnavailable
+    ? 'failed'
+    : isLoadingData || (!aiAnalysis && chartLayers.levels && levelsQuery.isLoading)
+      ? 'loading'
+      : chartSupportLevels.length + chartResistanceLevels.length > 0 ||
+          !!aiAnalysis ||
+          levelsQuery.isSuccess
+        ? 'ready'
+        : 'idle';
+  const overlayOpen =
+    !!selectedLevel || !!freshnessSheet || showSymbolSearch || (!!user && showEmailVerificationModal);
+  const coach = useChartCoach({
+    active: isNative && !analysisId,
+    levelsStatus: coachLevelsStatus,
+    sheetOpen: !!selectedLevel || !!freshnessSheet || (!!user && showEmailVerificationModal),
+    searchOpen: showSymbolSearch,
+  });
+  markCoachRef.current = coach.mark;
+
+  const askReady =
+    isNative &&
+    !!user &&
+    appActive &&
+    coachLevelsStatus === 'ready' &&
+    coach.ready &&
+    !coach.bubble &&
+    !overlayOpen;
+
+  useEffect(() => {
+    if (!isNative || !user || coachLevelsStatus !== 'ready') return;
+    void noteFirstLevelsSession();
+  }, [isNative, user, coachLevelsStatus]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!askReady) return undefined;
+      let cancelled = false;
+      const timer = setTimeout(() => {
+        void (async () => {
+          if (cancelled || !claimCardPresentation()) return;
+          try {
+            const os = await readOsPermission();
+            if (cancelled) {
+              releaseCardPresentation();
+              return;
+            }
+            const decision = await evaluateNotificationCard({
+              status: os.status,
+              tourEnded,
+              now: Date.now(),
+            });
+            if (cancelled || decision !== 'show') {
+              releaseCardPresentation();
+              return;
+            }
+            const trigger = tourEnded ? 'tour' : 'fallback';
+            const record = await recordCardShown(trigger);
+            if (cancelled) return;
+            setAskCard({
+              timesShown: record.timesShown,
+              trigger,
+              canAskAgain: os.canAskAgain,
+            });
+          } catch (error) {
+            console.error('[PUSH] card was not shown', error);
+            releaseCardPresentation();
+          }
+        })();
+      }, 1500);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }, [askReady, tourEnded])
+  );
+
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.webWrapper} pointerEvents="box-none">
@@ -659,6 +797,7 @@ export default function AnalyzeScreen() {
                 selectedInterval === opt.value && styles.intervalButtonActive,
               ]}
               onPress={() => {
+                if (opt.value !== selectedInterval) markCoachRef.current('timeframe');
                 setSelectedInterval(opt.value);
                 setAiAnalysis(null);
                 setPrediction(null);
@@ -745,7 +884,10 @@ export default function AnalyzeScreen() {
               projectedPath={prediction?.projectedPath}
               expectedChangePct={prediction?.expectedChangePct}
               showPrediction={showPredictionOverlay && !!prediction && chartShowsLatest}
-              onLevelPress={setSelectedLevelId}
+              onLevelPress={(id) => {
+                markCoachRef.current('levels');
+                setSelectedLevelId(id);
+              }}
             />
             </ChartViewport>
           )}
@@ -1132,9 +1274,27 @@ export default function AnalyzeScreen() {
                     active: selectedLevelAlertActive,
                     busy: createAlertMutation.isPending || deleteAlertMutation.isPending,
                     onToggle: () => handleToggleLevelAlert(selectedLevel, selectedLevel.type),
+                    note: levelAlertNote,
                   }
                 : undefined
             }
+          />
+          <ChartCoachMarks step={coach.bubble} onSkip={coach.skip} />
+          <NotificationAskCard
+            visible={!!askCard}
+            canAskAgain={askCard?.canAskAgain ?? true}
+            onAccept={() => {
+              const current = askCard;
+              setAskCard(null);
+              if (!current) return;
+              void commitCardChoice('turn_on', current.timesShown, current.trigger, Date.now());
+            }}
+            onDecline={() => {
+              const current = askCard;
+              setAskCard(null);
+              if (!current) return;
+              void commitCardChoice('not_now', current.timesShown, current.trigger, Date.now());
+            }}
           />
         </View>
       </View>

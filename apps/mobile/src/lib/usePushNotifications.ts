@@ -9,7 +9,7 @@ import { useAuthStore } from '../store/authStore';
 import { API_URL } from './apiConfig';
 import { updateNotificationPreferences } from './api';
 import { logPushFailure } from './pushDebug';
-import { resolvePushPermission } from './pushPermission';
+import { ensureAndroidChannels, readPermissionForRegistration } from './pushPermission';
 
 let latestExpoPushToken: string | null = null;
 
@@ -69,7 +69,18 @@ function pushErrorMessage(error: unknown): string {
 
 type RegisterResult =
   | { ok: true; token: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; permissionDenied?: boolean };
+
+export function applyPermissionSnapshot(state: { status: string; canAskAgain: boolean }): void {
+  updateSnapshot({
+    permissionStatus: state.status as Notifications.PermissionStatus,
+    canAskAgain: state.canAskAgain,
+  });
+}
+
+export function usePushSnapshot(): PushNotificationState {
+  return useSyncExternalStore(subscribeSnapshot, getSnapshot, getSnapshot);
+}
 
 async function registerForPushNotifications(): Promise<RegisterResult> {
   if (!Device.isDevice) {
@@ -78,18 +89,11 @@ async function registerForPushNotifications(): Promise<RegisterResult> {
     return { ok: false, error: message };
   }
 
-  const existing = await Notifications.getPermissionsAsync();
-  updateSnapshot({
-    permissionStatus: existing.status,
-    canAskAgain: existing.canAskAgain,
+  await ensureAndroidChannels();
+  const permission = await readPermissionForRegistration(async () => {
+    const existing = await Notifications.getPermissionsAsync();
+    return { status: existing.status, canAskAgain: existing.canAskAgain };
   });
-  const permission = await resolvePushPermission(
-    { status: existing.status, canAskAgain: existing.canAskAgain },
-    async () => {
-      const requested = await Notifications.requestPermissionsAsync();
-      return { status: requested.status, canAskAgain: requested.canAskAgain };
-    }
-  );
   updateSnapshot({
     permissionStatus: permission.status as Notifications.PermissionStatus,
     canAskAgain: permission.canAskAgain,
@@ -97,8 +101,7 @@ async function registerForPushNotifications(): Promise<RegisterResult> {
 
   if (permission.status !== 'granted') {
     const message = 'Notification permission denied. Enable notifications in device settings.';
-    logPushFailure(message);
-    return { ok: false, error: message };
+    return { ok: false, error: message, permissionDenied: true };
   }
 
   const projectId =
@@ -113,23 +116,6 @@ async function registerForPushNotifications(): Promise<RegisterResult> {
   }
 
   try {
-    if (Platform.OS === 'android') {
-      await Notifications.setNotificationChannelAsync('price-alerts', {
-        name: 'Price Alerts',
-        importance: Notifications.AndroidImportance.HIGH,
-        vibrationPattern: [0, 250, 250, 250],
-        lightColor: '#14B8A6',
-        sound: 'default',
-        description: 'Notifications when support/resistance levels are crossed',
-      });
-      await Notifications.setNotificationChannelAsync('daily-brief', {
-        name: 'Morning Brief',
-        importance: Notifications.AndroidImportance.DEFAULT,
-        sound: null,
-        description: 'A silent notification each market morning that opens the brief',
-      });
-    }
-
     const tokenData = await Notifications.getExpoPushTokenAsync({ projectId });
     const token = tokenData.data;
     if (!token) {
@@ -251,7 +237,10 @@ function consumeNotificationResponse(
 async function runPushRegistration(accessToken: string): Promise<void> {
   const tokenResult = await registerForPushNotifications();
   if (!tokenResult.ok) {
-    updateSnapshot({ error: tokenResult.error, expoPushToken: null });
+    updateSnapshot({
+      error: tokenResult.permissionDenied ? null : tokenResult.error,
+      expoPushToken: null,
+    });
     latestExpoPushToken = null;
     return;
   }
@@ -278,7 +267,7 @@ async function runPushRegistration(accessToken: string): Promise<void> {
   }
 }
 
-function ensurePushRegistration(accessToken: string): void {
+export function ensurePushRegistration(accessToken: string): void {
   if (registrationPromise) return;
 
   const alreadyRegistered =

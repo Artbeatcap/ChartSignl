@@ -8,7 +8,6 @@ import {
   Switch,
   Alert,
   ActivityIndicator,
-  Linking,
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,6 +21,7 @@ import { formatPrice } from '../lib/marketData';
 import { getCurrentUser, updateNotificationPreferences, getNewsletterSubscription, setNewsletterSubscription } from '../lib/api';
 import { useActiveAlerts, useAllAlerts, useDeleteAlert, useToggleAlert } from '../hooks/useAlerts';
 import { usePushNotifications } from '../lib/usePushNotifications';
+import { requestSystemPermission } from '../lib/pushPermission';
 import { pushDebugProbe } from '../lib/pushDebug';
 
 export default function NotificationSettingsScreen() {
@@ -104,6 +104,9 @@ export default function NotificationSettingsScreen() {
   };
 
   const handleTogglePush = async (nextValue: boolean) => {
+    if (nextValue && Platform.OS !== 'web') {
+      await requestSystemPermission();
+    }
     const previous = pushEnabled;
     setPushEnabled(nextValue);
     setSavingKey('push');
@@ -299,7 +302,7 @@ export default function NotificationSettingsScreen() {
                   <Text style={styles.warningNote}>
                     Notifications are blocked in system settings
                   </Text>
-                  <TouchableOpacity onPress={() => void Linking.openSettings()}>
+                  <TouchableOpacity onPress={() => void requestSystemPermission()}>
                     <Text style={styles.openSettings}>Open settings</Text>
                   </TouchableOpacity>
                 </View>
