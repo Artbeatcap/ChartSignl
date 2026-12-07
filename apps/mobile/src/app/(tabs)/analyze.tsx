@@ -44,7 +44,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as Haptics from 'expo-haptics';
 
 import { useActiveAlerts, useCreateAlert, useDeleteAlert } from '../../hooks/useAlerts';
-import { getTourEnded, subscribeTourEnded, useChartCoach, type CoachStep, type TourEnded } from '../../lib/coachMarks';
+import { getTourEnded, replayCoachTips, subscribeReplayEnded, subscribeTourEnded, useChartCoach, type CoachStep, type TourEnded } from '../../lib/coachMarks';
 import { usePushSnapshot } from '../../lib/usePushNotifications';
 import {
   claimCardPresentation,
@@ -71,7 +71,7 @@ export default function AnalyzeScreen() {
   const { user, isEmailVerified, showEmailVerificationModal, setShowEmailVerificationModal, pendingEmailVerification, setPendingEmailVerification } = useAuthStore();
   const isGuest = Platform.OS === 'web' && !user;
   const onboardingExperience = useOnboardingStore((s) => s.answers.experienceLevel);
-  const { height: windowHeight } = useWindowDimensions();
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const chartHeight = windowHeight < 900 ? 250 : 320;
 
   const { data: profileData } = useQuery({
@@ -91,6 +91,7 @@ export default function AnalyzeScreen() {
   const pushState = usePushSnapshot();
   const markCoachRef = useRef<(step: CoachStep) => void>(() => {});
   const [tourEnded, setTourEnded] = useState<TourEnded | null>(null);
+  const skipCardForReplay = useRef(false);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [askCard, setAskCard] = useState<{
     timesShown: number;
@@ -105,9 +106,13 @@ export default function AnalyzeScreen() {
       if (!cancelled && ended) setTourEnded(ended);
     });
     const unsubscribe = subscribeTourEnded((ended) => setTourEnded(ended));
+    const unsubscribeReplay = subscribeReplayEnded(() => {
+      skipCardForReplay.current = true;
+    });
     return () => {
       cancelled = true;
       unsubscribe();
+      unsubscribeReplay();
     };
   }, []);
 
@@ -625,7 +630,12 @@ export default function AnalyzeScreen() {
       let cancelled = false;
       const timer = setTimeout(() => {
         void (async () => {
-          if (cancelled || !claimCardPresentation()) return;
+          if (cancelled) return;
+          if (skipCardForReplay.current) {
+            skipCardForReplay.current = false;
+            return;
+          }
+          if (!claimCardPresentation()) return;
           try {
             const os = await readOsPermission();
             if (cancelled) {
@@ -662,6 +672,20 @@ export default function AnalyzeScreen() {
     }, [askReady, tourEnded])
   );
 
+  // At 360dp a web guest's badge ("Free try used") plus the logo leaves no room
+  // for a 22px icon in the header. That case uses the interval row instead.
+  const tipsBesideBadge = !(isGuest && windowWidth <= 360);
+  const showTipsButton = !coach.bubble;
+  const startTipsReplay = () => {
+    setSelectedLevelId(null);
+    setFreshnessSheet(null);
+    setShowSymbolSearch(false);
+    setShowEmailVerificationModal(false);
+    setAskCard(null);
+    if (analysisId) router.setParams({ analysisId: undefined });
+    void replayCoachTips();
+  };
+
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.webWrapper} pointerEvents="box-none">
@@ -694,8 +718,20 @@ export default function AnalyzeScreen() {
             <Text style={styles.brandName}>ChartSignl</Text>
           </View>
           
-          {/* Right side - Usage Badge */}
+          {/* Right side - tips, then the usage badge */}
           <View style={styles.headerRight}>
+            {showTipsButton && tipsBesideBadge ? (
+              <TouchableOpacity
+                onPress={startTipsReplay}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Show chart tips"
+                style={styles.tipsButton}
+              >
+                <Ionicons name="help-circle-outline" size={22} color={colors.neutral[500]} />
+              </TouchableOpacity>
+            ) : null}
+            <View style={styles.headerBadgeCol}>
             {isGuest ? (
               <>
                 <View style={[
@@ -741,6 +777,7 @@ export default function AnalyzeScreen() {
                 )}
               </>
             )}
+            </View>
           </View>
         </View>
 
@@ -786,11 +823,13 @@ export default function AnalyzeScreen() {
         ) : null}
 
         {/* Interval Selector */}
+        <View style={tipsBesideBadge ? undefined : styles.intervalRow}>
+        <View style={tipsBesideBadge ? undefined : styles.intervalFlex}>
         <CoachTargetOutline active={coach.bubble === 'timeframe'} radius={borderRadius.md}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          style={styles.intervalScroll}
+          style={tipsBesideBadge ? styles.intervalScroll : undefined}
           contentContainerStyle={styles.intervalContainer}
         >
           {CHART_INTERVAL_OPTIONS.map((opt) => (
@@ -820,6 +859,19 @@ export default function AnalyzeScreen() {
           ))}
         </ScrollView>
         </CoachTargetOutline>
+        </View>
+        {showTipsButton && !tipsBesideBadge ? (
+          <TouchableOpacity
+            onPress={startTipsReplay}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Show chart tips"
+            style={styles.tipsButtonInterval}
+          >
+            <Ionicons name="help-circle-outline" size={22} color={colors.neutral[500]} />
+          </TouchableOpacity>
+        ) : null}
+        </View>
 
         {/* View Type Toggle */}
         <View style={styles.viewToggle}>
@@ -1607,7 +1659,17 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  headerBadgeCol: {
     alignItems: 'flex-end',
+  },
+  tipsButton: {
+    marginRight: spacing.sm,
+  },
+  tipsButtonInterval: {
+    marginLeft: spacing.sm,
   },
   upgradeButton: {
     backgroundColor: colors.primary[500],
@@ -1661,6 +1723,14 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   // Intervals
+  intervalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  intervalFlex: {
+    flex: 1,
+  },
   intervalScroll: {
     marginBottom: spacing.md,
   },

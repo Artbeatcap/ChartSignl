@@ -10,8 +10,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { Card } from '../../components';
 import { colors, typography, spacing, borderRadius } from '../../theme';
+import { replayCoachTips } from '../../lib/coachMarks';
 
 interface FAQItem {
   id: string;
@@ -112,6 +114,26 @@ export default function HelpScreen() {
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
           >
+        <TouchableOpacity
+          style={styles.tipsRow}
+          onPress={() => {
+            void replayCoachTips().then(() => router.replace('/(tabs)/analyze'));
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Show chart tips again"
+        >
+          <View style={styles.tipsRowLeft}>
+            <Ionicons name="bulb-outline" size={22} color={colors.neutral[600]} />
+            <View style={styles.tipsRowCopy}>
+              <Text style={styles.tipsRowTitle}>Show chart tips again</Text>
+              <Text style={styles.tipsRowSubtitle}>
+                A quick walkthrough of levels, Atlas, timeframes and search
+              </Text>
+            </View>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.neutral[400]} />
+        </TouchableOpacity>
+
         {/* FAQ Section */}
         <Text style={styles.sectionTitle}>Frequently Asked Questions</Text>
 
@@ -226,6 +248,34 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.lg,
     paddingBottom: Platform.OS === 'web' ? spacing.xxl * 3 : spacing.xxl,
+  },
+  tipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: spacing.md,
+    marginBottom: spacing.lg,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.neutral[100],
+  },
+  tipsRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    marginRight: spacing.md,
+  },
+  tipsRowCopy: {
+    flex: 1,
+    marginLeft: spacing.md,
+  },
+  tipsRowTitle: {
+    ...typography.bodyMd,
+    color: colors.neutral[700],
+  },
+  tipsRowSubtitle: {
+    ...typography.bodySm,
+    color: colors.neutral[500],
+    marginTop: 2,
   },
   sectionTitle: {
     ...typography.headingSm,

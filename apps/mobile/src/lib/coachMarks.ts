@@ -139,9 +139,18 @@ export function nextStep(state: CoachState, event: CoachEvent): CoachView {
 export function commitCoachEvent(state: CoachState, event: CoachEvent): CoachState {
   const view = nextStep(state, event);
   if (view.state !== state && state.ended !== view.state.ended && view.state.ended) {
-    emitTourEnded(view.state.ended);
+    if (replayActive) {
+      replayActive = false;
+      emitReplayEnded(view.state.ended);
+    } else {
+      emitTourEnded(view.state.ended);
+    }
   }
   return view.state;
+}
+
+export function isReplayActive(): boolean {
+  return replayActive;
 }
 
 export function applyEnvironment(
@@ -161,7 +170,9 @@ export function applyEnvironment(
 }
 
 const tourListeners = new Set<(ended: TourEnded) => void>();
+const replayListeners = new Set<(ended: TourEnded) => void>();
 const resetListeners = new Set<() => void>();
+let replayActive = false;
 
 export function subscribeTourEnded(cb: (ended: TourEnded) => void): () => void {
   tourListeners.add(cb);
@@ -172,6 +183,17 @@ export function subscribeTourEnded(cb: (ended: TourEnded) => void): () => void {
 
 function emitTourEnded(ended: TourEnded): void {
   tourListeners.forEach((listener) => listener(ended));
+}
+
+export function subscribeReplayEnded(cb: (ended: TourEnded) => void): () => void {
+  replayListeners.add(cb);
+  return () => {
+    replayListeners.delete(cb);
+  };
+}
+
+function emitReplayEnded(ended: TourEnded): void {
+  replayListeners.forEach((listener) => listener(ended));
 }
 
 export function onCoachReset(cb: () => void): () => void {
@@ -228,13 +250,28 @@ async function persistCoachState(prev: CoachState, next: CoachState): Promise<vo
   }
 }
 
+async function clearCoachStorage(): Promise<void> {
+  const store = await storage();
+  await store.multiRemove([...COACH_STEPS.map((step) => STEP_KEY[step]), ENDED_KEY]);
+}
+
 export async function resetCoachTips(): Promise<void> {
   try {
-    const store = await storage();
-    await store.multiRemove([...COACH_STEPS.map((step) => STEP_KEY[step]), ENDED_KEY]);
+    await clearCoachStorage();
   } catch (error) {
     console.error('[coach] tips were not reset', error);
   }
+  resetListeners.forEach((listener) => listener());
+}
+
+/** Start the tips over. The notification card does not react when this tour ends. */
+export async function replayCoachTips(): Promise<void> {
+  try {
+    await clearCoachStorage();
+  } catch (error) {
+    console.error('[coach] tips were not replayed', error);
+  }
+  replayActive = true;
   resetListeners.forEach((listener) => listener());
 }
 

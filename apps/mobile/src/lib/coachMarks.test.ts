@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import {
   commitCoachEvent,
   initialCoachState,
+  isReplayActive,
   nextStep,
+  replayCoachTips,
   subscribeTourEnded,
   type CoachState,
   type TourEnded,
@@ -97,6 +99,34 @@ async function main() {
   assert.equal(tour.ended, 'done');
   assert.equal(tour.seen.atlas, true);
   assert.equal(analyzeCalls, 0);
+
+  const replayHeard: TourEnded[] = [];
+  const stopReplayListen = subscribeTourEnded((ended) => replayHeard.push(ended));
+  await replayCoachTips();
+  assert.equal(isReplayActive(), true);
+  let replay = start;
+  for (let i = 0; i < 4; i += 1) replay = commitCoachEvent(replay, { type: 'next' });
+  assert.equal(replay.ended, 'done');
+  assert.deepEqual(replayHeard, []);
+  assert.equal(isReplayActive(), false);
+  stopReplayListen();
+
+  const skipHeard: TourEnded[] = [];
+  const stopSkipListen = subscribeTourEnded((ended) => skipHeard.push(ended));
+  await replayCoachTips();
+  const replaySkipped = commitCoachEvent(ready(), { type: 'skip' });
+  assert.equal(replaySkipped.ended, 'skipped');
+  assert.deepEqual(skipHeard, []);
+  assert.equal(isReplayActive(), false);
+  stopSkipListen();
+
+  const afterReplay: TourEnded[] = [];
+  const stopAfter = subscribeTourEnded((ended) => afterReplay.push(ended));
+  let again = start;
+  for (let i = 0; i < 3; i += 1) again = nextStep(again, { type: 'next' }).state;
+  commitCoachEvent(again, { type: 'next' });
+  assert.deepEqual(afterReplay, ['done']);
+  stopAfter();
 
   console.log('coachMarks tests passed');
 }
