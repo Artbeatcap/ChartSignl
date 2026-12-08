@@ -1,3 +1,24 @@
+/** On for this measurement build so a release install still prints one line per change. */
+export const COACH_DEBUG = true;
+
+let lastCoachLog = '';
+
+export function logCoach(message: string): void {
+  if (!COACH_DEBUG || message === lastCoachLog) return;
+  lastCoachLog = message;
+  console.log(message);
+}
+
+export function formatCoachRect(rect: Rect | null): string {
+  if (!rect) return 'null';
+  return `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
+}
+
+/** The dark panels CoachSpotlight draws. Zero-size edges are dropped. */
+export function visibleHoleBars(localHole: Rect, padding: number, frame: WindowBox): Rect[] {
+  return holeRects(localHole, padding, frame).filter((bar) => bar.width > 0 && bar.height > 0);
+}
+
 /** Window coordinates of a coach target, or of one dark rectangle around it. */
 export type Rect = { x: number; y: number; width: number; height: number };
 

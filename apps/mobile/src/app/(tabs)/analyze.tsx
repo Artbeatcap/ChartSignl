@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Animated,
   AppState,
@@ -46,7 +46,7 @@ import * as Haptics from 'expo-haptics';
 
 import { useActiveAlerts, useCreateAlert, useDeleteAlert } from '../../hooks/useAlerts';
 import { getTourEnded, replayCoachTips, subscribeReplayEnded, subscribeTourEnded, useChartCoach, type CoachStep, type TourEnded } from '../../lib/coachMarks';
-import { scrollOffsetForTarget, targetNeedsScroll, type Rect } from '../../lib/coachSpotlight';
+import { formatCoachRect, logCoach, scrollOffsetForTarget, targetNeedsScroll, type Rect } from '../../lib/coachSpotlight';
 import { measureCoachTarget, measureView, registerCoachTarget } from '../../lib/coachTargets';
 import { usePushSnapshot } from '../../lib/usePushNotifications';
 import {
@@ -109,6 +109,9 @@ export default function AnalyzeScreen() {
   const [coachRect, setCoachRect] = useState<Rect | null>(null);
   const [coachDim, setCoachDim] = useState(false);
   const [coachLayoutTick, setCoachLayoutTick] = useState(0);
+  const [coachTargetsReady, setCoachTargetsReady] = useState(0);
+  const screenRef = useRef<View>(null);
+  const [screenHost, setScreenHost] = useState<Rect | null>(null);
   const [tourEnded, setTourEnded] = useState<TourEnded | null>(null);
   const skipCardForReplay = useRef(false);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
@@ -699,8 +702,25 @@ export default function AnalyzeScreen() {
       registerCoachTarget('timeframe', intervalRef),
       registerCoachTarget('atlas', atlasRef),
     ];
+    setCoachTargetsReady((ready) => ready + 1);
     return () => stop.forEach((fn) => fn());
   }, []);
+
+  useLayoutEffect(() => {
+    const node = screenRef.current;
+    if (!node || typeof node.measureInWindow !== 'function') return;
+    node.measureInWindow((x, y, width, height) => {
+      if (width <= 0 || height <= 0) {
+        logCoach('[coach] screen host null');
+        return;
+      }
+      setScreenHost((prev) =>
+        prev && prev.x === x && prev.y === y && prev.width === width && prev.height === height
+          ? prev
+          : { x, y, width, height },
+      );
+    });
+  }, [windowWidth, windowHeight]);
 
   const onHighlightRect = useCallback((rect: Rect | null) => {
     levelLocalRef.current = rect;
@@ -729,9 +749,13 @@ export default function AnalyzeScreen() {
 
   useEffect(() => {
     const step = coach.bubble;
+    const publish = (rect: Rect | null) => {
+      logCoach(`[coach] tip ${step ?? 'null'} rect ${formatCoachRect(rect)} dim ${rect ? 'true' : 'false'}`);
+      setCoachRect(rect);
+      setCoachDim(!!rect);
+    };
     if (!step) {
-      setCoachRect(null);
-      setCoachDim(false);
+      publish(null);
       return undefined;
     }
     let cancelled = false;
@@ -782,18 +806,16 @@ export default function AnalyzeScreen() {
       if (!rect) {
         if (Date.now() >= deadline) {
           console.warn('[coach] target not measurable', step);
-          setCoachDim(false);
-          setCoachRect(null);
+          publish(null);
         }
         return;
       }
-      setCoachRect(rect);
-      setCoachDim(true);
+      publish(rect);
     })();
     return () => {
       cancelled = true;
     };
-  }, [coach.bubble, coachLayoutTick, levelLocalRect, safeInsets.bottom, safeInsets.top, windowHeight, windowWidth]);
+  }, [coach.bubble, coachLayoutTick, coachTargetsReady, levelLocalRect, safeInsets.bottom, safeInsets.top, windowHeight, windowWidth]);
 
   // At 360dp a web guest's badge ("Free try used") plus the logo leaves no room
   // for a 22px icon in the header. That case uses the interval row instead.
@@ -812,7 +834,7 @@ export default function AnalyzeScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <View style={styles.webWrapper} pointerEvents="box-none">
+      <View ref={screenRef} collapsable={false} style={styles.webWrapper} pointerEvents="box-none">
         <View style={styles.webInner} pointerEvents="box-none">
           {/* Email Verification Modal - shows once after signup */}
           {!!user && showEmailVerificationModal && (
@@ -1498,6 +1520,7 @@ export default function AnalyzeScreen() {
             rect={coach.bubble && coachDim ? coachRect : null}
             targetRect={coach.bubble ? coachRect : null}
             insets={{ top: safeInsets.top, bottom: 56 + safeInsets.bottom }}
+            fallbackHost={screenHost}
           >
             <ChartCoachMarks step={coach.bubble} onSkip={coach.skip} onNext={coach.next} />
           </CoachSpotlight>

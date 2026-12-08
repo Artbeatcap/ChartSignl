@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { colors } from '../theme';
 import {
-  holeRects,
+  formatCoachRect,
+  logCoach,
   placeCard,
+  visibleHoleBars,
   type EdgeInsets,
   type Rect,
 } from '../lib/coachSpotlight';
@@ -20,6 +22,7 @@ export function CoachSpotlight({
   visible,
   targetRect,
   insets,
+  fallbackHost = null,
   padding = 8,
   radius = 12,
   children,
@@ -30,6 +33,8 @@ export function CoachSpotlight({
   /** Target used to place the card. May be set even when the dim is hidden. */
   targetRect: Rect | null;
   insets: EdgeInsets;
+  /** Screen root, used when this overlay cannot measure itself. */
+  fallbackHost?: Rect | null;
   padding?: number;
   radius?: number;
   children: ReactNode;
@@ -43,6 +48,65 @@ export function CoachSpotlight({
   const opacity = useRef(new Animated.Value(0)).current;
   const drawnRef = useRef<Rect | null>(null);
   const moved = useRef(false);
+  const hostPath = useRef<'overlay' | 'screen' | 'window' | null>(null);
+
+  const rememberHost = (next: Rect | null, path: 'overlay' | 'screen' | 'window') => {
+    logCoach(`[coach] host ${formatCoachRect(next)} path ${path}`);
+    if (!next) return;
+    hostPath.current = path;
+    setHost((prev) =>
+      prev && prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height
+        ? prev
+        : next,
+    );
+  };
+
+  const readHost = () => {
+    const node = hostRef.current;
+    if (!node || typeof node.measureInWindow !== 'function') {
+      rememberHost(null, 'overlay');
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => {
+      if (width <= 0 || height <= 0) {
+        rememberHost(null, 'overlay');
+        return;
+      }
+      rememberHost({ x, y, width, height }, 'overlay');
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (!mounted) return undefined;
+    let cancelled = false;
+    let measured = false;
+    const node = hostRef.current;
+    if (node && typeof node.measureInWindow === 'function') {
+      node.measureInWindow((x, y, width, height) => {
+        if (cancelled) return;
+        if (width <= 0 || height <= 0) {
+          rememberHost(null, 'overlay');
+          return;
+        }
+        measured = true;
+        rememberHost({ x, y, width, height }, 'overlay');
+      });
+    } else {
+      rememberHost(null, 'overlay');
+    }
+    const timer = setTimeout(() => {
+      if (cancelled || measured || hostPath.current === 'overlay') return;
+      if (fallbackHost && fallbackHost.width > 0 && fallbackHost.height > 0) {
+        rememberHost(fallbackHost, 'screen');
+        return;
+      }
+      rememberHost({ x: 0, y: 0, width: windowWidth, height: windowHeight }, 'window');
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [fallbackHost, mounted, visible, windowHeight, windowWidth]);
 
   useEffect(() => {
     if (visible) {
@@ -107,25 +171,21 @@ export function CoachSpotlight({
   const localCard = host
     ? toLocalCard(placement, host, windowHeight, windowWidth)
     : { bottom: 12 as number | undefined, top: undefined as number | undefined, left: 12, right: 12 as number | undefined, width: undefined as number | undefined };
-  const bars = drawn ? holeRects(drawn, padding, { width: host?.width ?? windowWidth, height: host?.height ?? windowHeight }) : [];
+  const bars = drawn && host ? visibleHoleBars(drawn, padding, { width: host.width, height: host.height }) : [];
   const maxHeight = cardLimit(localCard, targetRect, host, padding);
 
   return (
-    <Animated.View pointerEvents={visible ? 'box-none' : 'none'} style={[styles.fill, { opacity }]}>
+    <Animated.View
+      collapsable={false}
+      pointerEvents={visible ? 'box-none' : 'none'}
+      style={[styles.fill, { opacity }]}
+    >
       <View
         ref={hostRef}
+        collapsable={false}
         pointerEvents="box-none"
         style={styles.fill}
-        onLayout={() => {
-          hostRef.current?.measureInWindow((x, y, width, height) => {
-            if (width <= 0 || height <= 0) return;
-            setHost((prev) =>
-              prev && prev.x === x && prev.y === y && prev.width === width && prev.height === height
-                ? prev
-                : { x, y, width, height },
-            );
-          });
-        }}
+        onLayout={readHost}
       >
         {drawn
           ? bars.map((bar, index) =>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { holeRects, placeCard, type Rect } from './coachSpotlight';
+import { holeRects, placeCard, visibleHoleBars, type Rect } from './coachSpotlight';
 
 const screen = { width: 360, height: 640 };
 const insets = { top: 24, bottom: 48 };
@@ -55,5 +55,17 @@ const clamped = holeRects({ x: -30, y: -10, width: 40, height: 20 }, 0, { width:
 assert.equal(clamped.length, 4);
 assert.ok(clamped.every((rect) => rect.x >= 0 && rect.y >= 0));
 assert.ok(clamped.every((rect) => rect.x + rect.width <= 100 && rect.y + rect.height <= 80));
+
+const host = { x: 0, y: 0, width: 360, height: 700 };
+const target = { x: 40, y: 200, width: 200, height: 48 };
+const local = {
+  x: target.x - host.x,
+  y: target.y - host.y,
+  width: target.width,
+  height: target.height,
+};
+const bars = visibleHoleBars(local, 8, host);
+assert.equal(bars.length, 4);
+assert.ok(bars.every((bar) => bar.width > 0 && bar.height > 0));
 
 console.log('coachSpotlight tests passed');

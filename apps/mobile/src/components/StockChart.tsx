@@ -18,6 +18,7 @@ import {
 } from '@chartsignl/core/lib/predictionChart';
 import { formatPrice, formatVolume } from '../lib/marketData';
 import { colors, typography, spacing, borderRadius } from '../theme';
+import { formatCoachRect, logCoach } from '../lib/coachSpotlight';
 import { VolumeBars, VolumeProfile } from './chart';
 
 interface StockChartProps {
@@ -697,6 +698,7 @@ function useReportHighlightRect(
 ) {
   const key = rect ? `${rect.x}:${rect.y}:${rect.width}:${rect.height}` : '';
   useEffect(() => {
+    logCoach(`[coach] level rect ${formatCoachRect(rect)}`);
     onHighlightRect?.(rect);
   }, [onHighlightRect, key]);
 }
