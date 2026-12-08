@@ -29,7 +29,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: true,
     bundleIdentifier: "com.optionsplungellc.chartsignl",
-    buildNumber: "38",
+    buildNumber: "39",
     associatedDomains: [
       "applinks:chartsignl.com",
       "applinks:www.chartsignl.com",
@@ -70,7 +70,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     },
     package: "com.optionsplungellc.chartsignl",
     permissions: ["com.android.vending.BILLING"],
-    versionCode: 63,
+    versionCode: 64,
 
     // Required for the modern Expo Notifications API on Android
     useNextNotificationsApi: true,
