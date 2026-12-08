@@ -70,7 +70,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     },
     package: "com.optionsplungellc.chartsignl",
     permissions: ["com.android.vending.BILLING"],
-    versionCode: 64,
+    versionCode: 65,
 
     // Required for the modern Expo Notifications API on Android
     useNextNotificationsApi: true,
