@@ -1,0 +1,255 @@
+// Run from apps/mobile with node --test scripts/test-activation-flow.cjs.
+// Real React state, effects, AnalyzeScreen, guest handoff and campaign code.
+// All rendering surfaces and external services are in-memory test doubles.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+const React = require('react');
+const { createRoot } = require('react-dom/client');
+const act = React.act || require('react-dom/test-utils').act;
+
+// Only load code explicitly allowed in the fixture. In particular this never
+// initializes Expo, a Supabase session, market data or a real analytics client.
+function load(file, deps = {}) {
+  const source = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    fileName: file, compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+    },
+  });
+  const exports = {};
+  new Function('exports', 'require', outputText)(exports, id => {
+    if (!Object.hasOwn(deps, id)) throw new Error('Unexpected module: ' + id);
+    return deps[id];
+  });
+  return exports;
+}
+
+// React DOM runs the real mount/unmount lifecycle. Native components retain
+// their props and render just child components, so no browser DOM is required.
+const mounted = new Set();
+function components(names) {
+  return Object.fromEntries(names.split(' ').map(name => [name, function Placeholder(props) {
+    React.useLayoutEffect(() => {
+      const entry = { name, props };
+      mounted.add(entry);
+      return () => mounted.delete(entry);
+    });
+    return React.Children.toArray(props.children).filter(React.isValidElement);
+  }]));
+}
+function find(name, predicate = () => true) {
+  const results = [...mounted].filter(x => x.name === name && predicate(x.props));
+  assert.equal(results.length, 1, 'Expected exactly one matching ' + name);
+  return results[0].props;
+}
+
+const support = {
+  id: 'fixture', type: 'support', price: 99, strength: 'strong', distancePercent: 1,
+  zone: {low: 98, high: 100}, factors: {historicalTouches: {count: 2}}, confluenceScore: 70,
+};
+const colors = new Proxy({}, { get: () => ({}) });
+const core = {
+  FREE_ANALYSIS_LIMIT: 3, FREE_PREDICTION_LIMIT: 3, CHART_COLORS: {},
+  CHART_INTERVAL_OPTIONS: [{ value: '3mo', label: '3M' }, { value: '1y', label: '1Y' }],
+};
+const fixture = { user: null, session: null, isEmailVerified: true, isInitialized: true };
+const router = { push: route => routes.push(route) };
+const routes = [], calls = [], events = [];
+let params, guestDelay;
+const AnalyzeScreen = load('app/(tabs)/analyze.tsx', {
+  react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
+  'react-native': {
+    ...components('View Text TouchableOpacity ScrollView ActivityIndicator Image'),
+    Platform: { OS: 'web' }, StyleSheet: { create: styles => styles },
+    useWindowDimensions: () => ({height: 800}), Animated: { Value: class {} },
+  },
+  'react-native-safe-area-context': components('SafeAreaView'),
+  'expo-router': { useRouter: () => router, useLocalSearchParams: () => params },
+  '@expo/vector-icons': components('Ionicons'), 'expo-secure-store': {}, 'expo-haptics': {},
+  '../../../assets/icon.png': 0, '@chartsignl/core': core,
+  '../../theme': { colors, typography: {}, spacing: {}, borderRadius: {}, shadows: {} },
+  '../../components': components('Button Card SymbolSearch StockChart ChartViewport EmailVerificationBanner PredictionSummary DataFreshnessBadge DataFreshnessSheet LevelDetailSheet'),
+  '../../components/education': components('InfoButton AnalysisEducationFooter'),
+  '../../components/chart': components('ChartLayerToggles'),
+  '../../store/chartLayerStore': { useChartLayers: () => ({ levels: true }) },
+  '../../store/authStore': { useAuthStore: () => fixture },
+  '../../store/onboardingStore': { useOnboardingStore: select => select({answers: {}}) },
+  '../../hooks/useAlerts': { useActiveAlerts: () => ({data: []}), useCreateAlert: () => ({}), useDeleteAlert: () => ({}) },
+  '../../lib/marketData': { formatPrice: String, calculatePriceChange: () => ({changePercent: 0}) },
+  '../../lib/chartAnalysis': { detectTrend: () => ({trend: 'neutral', strength: 0}) },
+  '../../lib/chartViewport': {}, '../../lib/atlasError': {friendlyAtlasError: String},
+  '../../lib/apiConfig': { API_URL: 'https://fixture.invalid' },
+  '../../lib/usage': load('lib/usage.ts', { '@chartsignl/core': core }),
+  '../../lib/atlasHandoff': load('lib/atlasHandoff.ts'),
+  '../../lib/growthEvents': load('lib/growthEvents.ts'),
+  '../../lib/api': {
+    async runGuestAnalyze(symbol, interval) {
+      calls.push(['guest', symbol, interval]);
+      if (guestDelay) await guestDelay;
+      return {
+        success: true,
+        analysis: { symbol, timeframe: interval, analyzedAt: new Date().toISOString(),
+          supportLevels: [support], resistanceLevels: [], currentPrice: 100, overallConfidence: 70 },
+        prediction: { symbol, interval, projectedPath: [], direction: 'neutral', expectedChangePct: 0 },
+      };
+    },
+    async createPrediction() { calls.push(['paid']); throw new Error('Unexpected analysis'); },
+  },
+  '@tanstack/react-query': {
+    useQueryClient: () => ({}),
+    useQuery({queryKey: [name], enabled}) {
+      if (enabled === false) return {};
+      if (name === 'marketData') return {data: {data: [{close: 100, timestamp: 1000}]}};
+      if (name === 'guestAnalyzeStatus') return {data: {remaining: calls.length ? 0 : 1}, refetch: async () => {}};
+      if (name === 'usage') return {data: {isPro: false}};
+      return {};
+    },
+  },
+}).default;
+
+test('guest deep link → Atlas → account CTA → authenticated chart with no second run', async t => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  global.fetch = () => { throw new Error('Network disabled'); };
+  const storage = new Map();
+  global.window = {
+    HTMLIFrameElement: class {},
+    sessionStorage: {
+      setItem: (k,v) => storage.set(k,v), getItem: k => storage.get(k) ?? null, removeItem: k => storage.delete(k),
+    },
+    posthog: { has_opted_in_capturing: () => true, capture: (name, tags) => events.push({name, tags}) },
+  };
+  const ownerDocument = window.document = {addEventListener() {}, defaultView: window};
+  const root = createRoot({nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {}});
+  t.after(() => act(() => root.unmount()));
+  function open(search, key) {
+    window.location = new URL('/analyze' + search, 'https://fixture.invalid');
+    params = Object.fromEntries(window.location.searchParams);
+    act(() => root.render(React.createElement(AnalyzeScreen, {key})));
+  }
+  open('?symbol=NVDA&utm_source=levels&utm_medium=organic&utm_campaign=levels_pilot&utm_content=nvda', 'guest');
+  assert.equal(find('StockChart').symbol, 'NVDA');
+  const oneYear = find('TouchableOpacity', p => p.children?.props?.children === '1Y');
+  act(() => oneYear.onPress());
+  const ask = find('Button', p => p.testID === 'atlas-analyze-cta');
+  assert.ok(!ask.disabled);
+  await act(() => ask.onPress());
+  assert.equal(find('StockChart').supportLevels[0].price, 99);
+  assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
+  assert.ok(!storage.has('cs:guest-chart:v1'), 'no chart persisted before account CTA');
+  const signup = find('Button', p => p.testID !== 'atlas-analyze-cta' && /account|sign up/i.test(p.title));
+  act(() => signup.onPress());
+  assert.deepEqual(routes, ['/(onboarding)/account']);
+  assert.ok(storage.has('cs:guest-chart:v1'), 'signup should stage the guest result');
+  const staged = storage.get('cs:guest-chart:v1');
+  act(() => root.render(null));
+  fixture.user = {id: 'fixture'};
+  fixture.session = {user: fixture.user, access_token: 'fixture-only'};
+  open('', 'member');
+  const chart = find('StockChart');
+  assert.equal(chart.symbol, 'NVDA');
+  assert.equal(chart.interval, '1y');
+  assert.equal(chart.supportLevels[0].price, 99);
+  assert.match(find('Text', p => p.testID === 'guest-chart-restored').children.join(''), /No extra run/);
+  assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
+  assert.ok(!storage.has('cs:guest-chart:v1'), 'single-use handoff');
+  for (const name of ['cs_guest_complete','cs_account_click','cs_chart_restored']) {
+    assert.equal(events.find(e => e.name === name)?.tags.content, 'nvda', 'attributed ' + name);
+  }
+  // A new ticker on the same mounted tab must clear both layers.
+  open('?symbol=SPY', 'member');
+  assert.equal(find('StockChart').symbol, 'SPY');
+  assert.equal(find('StockChart').showPrediction, false);
+  assert.deepEqual(find('StockChart').supportLevels, []);
+  // Explicit deep link also wins during a fresh post-auth mount.
+  storage.set('cs:guest-chart:v1', staged);
+  open('?symbol=QQQ', 'explicit');
+  assert.equal(find('StockChart').symbol, 'QQQ');
+  assert.equal(find('StockChart').showPrediction, false);
+  assert.deepEqual(find('StockChart').supportLevels, []);
+  assert.ok(!storage.has('cs:guest-chart:v1'));
+  await t.test('pending email users can reopen verification without a model call', async () => {
+    storage.set('cs:guest-chart:v1', staged);
+    fixture.session = null;
+    fixture.isEmailVerified = false;
+    fixture.setShowEmailVerificationModal = visible => { fixture.showEmailVerificationModal = visible; };
+    open('', 'pending');
+    assert.equal(find('StockChart').symbol, 'NVDA');
+    assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
+    const verify = find('Button', p => p.testID === 'atlas-analyze-cta');
+    assert.match(verify.title, /verify email/i);
+    assert.ok(!verify.disabled);
+    await act(() => verify.onPress());
+    open('', 'pending');
+    find('EmailVerificationBanner', p => p.variant === 'modal');
+    assert.deepEqual(routes, ['/(onboarding)/account']);
+    const before = events.filter(e => e.name === 'cs_session_return').length;
+    fixture.session = {user: fixture.user};
+    fixture.isEmailVerified = true;
+    open('', 'pending');
+    assert.equal(events.filter(e => e.name === 'cs_session_return').length, before + 1);
+  });
+  assert.deepEqual(calls, [['guest','NVDA','1y']]);
+  await t.test('stale handoff is discarded, including both result layers', () => {
+    storage.set('cs:guest-chart:v1', JSON.stringify({...JSON.parse(staged), saved: Date.now() - 21 * 60_000}));
+    fixture.isEmailVerified = true;
+    fixture.session = {user: fixture.user};
+    fixture.showEmailVerificationModal = false;
+    open('', 'expired');
+    assert.notEqual(find('StockChart').symbol, 'NVDA');
+    assert.equal(find('StockChart').showPrediction, false);
+    assert.deepEqual(find('StockChart').supportLevels, []);
+    assert.ok(!storage.has('cs:guest-chart:v1'));
+  });
+  await t.test('a slow response cannot attach NVDA levels to a different ticker', async () => {
+    fixture.user = fixture.session = null;
+    calls.length = 0;
+    let release, pending;
+    guestDelay = new Promise(resolve => { release = resolve; });
+    open('?symbol=NVDA', 'new-guest');
+    const ask = find('Button', p => p.testID === 'atlas-analyze-cta');
+    act(() => { pending = ask.onPress(); });
+    open('?symbol=TSLA', 'new-guest');
+    await act(async () => { release(); await pending; });
+    assert.deepEqual(calls, [['guest','NVDA','3mo']]);
+    assert.equal(find('StockChart').symbol, 'TSLA');
+    assert.equal(find('StockChart').showPrediction, false);
+    assert.deepEqual(find('StockChart').supportLevels, []);
+  });
+});
+
+test('profile updates match the backend allowlist and leave skipped fields alone', () => {
+  global.window = { location: new URL('https://fixture.invalid/') };
+  const {onboardingFields, confirmationRedirect} = load('lib/atlasHandoff.ts');
+  assert.deepEqual(onboardingFields({}), {});
+  assert.deepEqual(onboardingFields({tradingStyle:'swing',experienceLevel:'beginner',stressReducer:null}),
+    {trading_style:'swing', experience_level:'beginner', onboarding_completed:true});
+  assert.deepEqual(confirmationRedirect(),{emailRedirectTo:'https://fixture.invalid/auth/callback'});
+});
+
+test('campaign capture requires consent, ignores untrusted parameters and respects opt-out', () => {
+  const { trackJourney } = load('lib/growthEvents.ts');
+  const log = [];
+  global.window = {sessionStorage:{getItem:()=>null, removeItem:()=>{}}};
+  window.location = new URL('https://fixture.invalid/analyze?utm_source=brief&utm_medium=email&utm_campaign=daily_levels&utm_content=unexpected');
+  window.posthog = {capture: (...args)=>log.push(args),has_opted_in_capturing:()=>false};
+  trackJourney('chart_open');
+  assert.equal(log.length,0);
+  window.posthog.has_opted_in_capturing=()=>true;
+  trackJourney('chart_open');
+  assert.deepEqual(log,[['cs_chart_open',{}]]);
+  window.navigator = {doNotTrack:'1'};
+  trackJourney('chart_open');
+  assert.equal(log.length,1);
+});
+
+test('blocked or corrupted session storage never prevents signup', () => {
+  const {rememberChart, resumeChart} = load('lib/atlasHandoff.ts');
+  global.window = {sessionStorage:{getItem:()=>'malformed', removeItem:()=>{}}};
+  assert.equal(resumeChart(), null);
+  Object.defineProperty(window,'sessionStorage',{get(){ throw Error('storage blocked'); }, configurable:true});
+  assert.doesNotThrow(()=>rememberChart({symbol:'NVDA', interval:'1y'}));
+  assert.equal(resumeChart(), null);
+});

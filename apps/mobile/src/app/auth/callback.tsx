@@ -1,3 +1,4 @@
+import { onboardingFields } from '../../lib/atlasHandoff';
 import { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -190,7 +191,7 @@ export default function AuthCallbackScreen() {
               setMessage('Email verified successfully!');
               
               setTimeout(() => {
-                router.replace('/(onboarding)/home');
+                router.replace('/(tabs)/analyze');
               }, 1500);
               return;
             }
@@ -214,10 +215,7 @@ export default function AuthCallbackScreen() {
           // Save onboarding answers if available and user is new
           if (!hasProfile && answers.tradingStyle) {
             try {
-              await updateProfile({
-                tradingStyle: answers.tradingStyle,
-                experienceLevel: answers.experienceLevel,
-              });
+              await updateProfile(onboardingFields(answers));
             } catch (e) {
               console.warn('Failed to save onboarding preferences:', e);
             }
@@ -241,7 +239,6 @@ export default function AuthCallbackScreen() {
 
     // Handle deep link on mobile (browser redirects back with tokens in URL)
     const handleDeepLink = async (event: { url: string }) => {
-      console.log('Deep link received:', event.url);
       await handleCallback(event.url);
     };
 

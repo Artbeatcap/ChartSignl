@@ -1,3 +1,4 @@
+import { confirmationRedirect } from '../lib/atlasHandoff';
 import { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Modal, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -54,6 +55,7 @@ export function EmailVerificationBanner({
     try {
       const { error } = await supabase.auth.resend({
         type: 'signup',
+        options: Platform.OS === 'web' ? confirmationRedirect() : undefined,
         email: user.email!,
       });
 
@@ -130,7 +132,7 @@ export function EmailVerificationBanner({
             </Text>
             
             <Text style={styles.modalSubtext}>
-              You can start exploring the app now. Some features may be limited until you verify your email.
+              Open the link to unlock your free Atlas runs. Check spam if it hasn’t arrived, or request another link here.
             </Text>
 
             {showSuccess ? (
@@ -249,7 +251,7 @@ const styles = StyleSheet.create({
   bannerTitle: {
     ...typography.labelLg,
     color: colors.amber[800],
-    marginBottom: spacing.xxs,
+    marginBottom: spacing.xs,
   },
   bannerDescription: {
     ...typography.bodySm,

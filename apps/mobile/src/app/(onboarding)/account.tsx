@@ -1,3 +1,5 @@
+import { onboardingFields, confirmationRedirect } from '../../lib/atlasHandoff';
+import { trackJourney } from '../../lib/growthEvents';
 import { useState, useRef, useEffect } from 'react';
 import { 
   View, 
@@ -215,6 +217,7 @@ export default function AccountScreen() {
     try {
       const { error } = await supabase.auth.resend({
         type: 'signup',
+        options: Platform.OS === 'web' ? confirmationRedirect() : undefined,
         email: email.trim().toLowerCase(),
       });
 
@@ -259,6 +262,7 @@ export default function AccountScreen() {
 
     try {
       const { data, error: signUpError } = await supabase.auth.signUp({
+        options: Platform.OS === 'web' ? confirmationRedirect() : undefined,
         email: email.trim().toLowerCase(),
         password,
       });
@@ -281,17 +285,16 @@ export default function AccountScreen() {
         
         if (needsEmailVerification) {
           setPendingEmailVerification(true);
+          if (Platform.OS === 'web') trackJourney('verification_pending');
         }
 
-        // Save onboarding preferences to profile
-        try {
-          await updateProfile({
-            tradingStyle: answers.tradingStyle,
-            experienceLevel: answers.experienceLevel,
-          });
-        } catch (profileError) {
-          console.warn('Failed to save profile preferences:', profileError);
-          // Don't block auth flow for profile save failure
+        // Pending email signups have no access token.
+        if (data.session && answers.tradingStyle) {
+          try {
+            await updateProfile(onboardingFields(answers));
+          } catch (profileError) {
+            console.warn('Failed to save profile preferences:', profileError);
+          }
         }
 
         // Explicitly update auth store: session when available, else user pending verification
@@ -301,13 +304,12 @@ export default function AccountScreen() {
           setUserPendingVerification(data.user);
         }
 
-        // Success notification: user sees confirmation before being taken to the app
-        // Alert.alert does not work on web (RN/Expo); use window.alert then navigate
+        // The web verification modal already explains the next step and supports resend.
         const message = needsEmailVerification
           ? 'Welcome to ChartSignl! Please check your email to verify your account.'
           : 'Welcome to ChartSignl! Your account has been created successfully.';
         if (Platform.OS === 'web' && typeof window !== 'undefined') {
-          window.alert('Account Created! 🎉\n\n' + message);
+          if (!needsEmailVerification) window.alert(message);
           router.replace('/(tabs)/analyze');
         } else {
           Alert.alert(
@@ -392,10 +394,7 @@ export default function AccountScreen() {
 
             if (answers.tradingStyle) {
               try {
-                await updateProfile({
-                  tradingStyle: answers.tradingStyle,
-                  experienceLevel: answers.experienceLevel,
-                });
+                await updateProfile(onboardingFields(answers));
               } catch (e) {
                 console.warn('Failed to save onboarding preferences:', e);
               }
@@ -472,10 +471,7 @@ export default function AccountScreen() {
 
         if (answers.tradingStyle) {
           try {
-            await updateProfile({
-              tradingStyle: answers.tradingStyle,
-              experienceLevel: answers.experienceLevel,
-            });
+            await updateProfile(onboardingFields(answers));
           } catch (e) {
             console.warn('Failed to save onboarding preferences:', e);
           }
@@ -504,10 +500,7 @@ export default function AccountScreen() {
 
         if (answers.tradingStyle) {
           try {
-            await updateProfile({
-              tradingStyle: answers.tradingStyle,
-              experienceLevel: answers.experienceLevel,
-            });
+            await updateProfile(onboardingFields(answers));
           } catch (e) {
             console.warn('Failed to save onboarding preferences:', e);
           }

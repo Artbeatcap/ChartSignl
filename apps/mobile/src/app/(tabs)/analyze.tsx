@@ -1,3 +1,5 @@
+import { rememberChart, resumeChart, clearHandoff } from '../../lib/atlasHandoff';
+import { trackJourney } from '../../lib/growthEvents';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Animated,
@@ -52,7 +54,7 @@ const PLAY_STORE_BADGE =
 export default function AnalyzeScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { user, isEmailVerified, showEmailVerificationModal, setShowEmailVerificationModal, pendingEmailVerification, setPendingEmailVerification } = useAuthStore();
+  const { user, session, isEmailVerified, showEmailVerificationModal, setShowEmailVerificationModal, pendingEmailVerification, setPendingEmailVerification } = useAuthStore();
   const isGuest = Platform.OS === 'web' && !user;
   const onboardingExperience = useOnboardingStore((s) => s.answers.experienceLevel);
   const { height: windowHeight } = useWindowDimensions();
@@ -61,7 +63,7 @@ export default function AnalyzeScreen() {
   const { data: profileData } = useQuery({
     queryKey: ['profile'],
     queryFn: getCurrentUser,
-    enabled: !!user,
+    enabled: !!user && !!session,
   });
   const experienceLevel =
     profileData?.user?.experienceLevel ?? onboardingExperience;
@@ -109,10 +111,77 @@ export default function AnalyzeScreen() {
   }>();
   const incomingSymbol = String(symbol || ticker || '').trim();
 
+  const selectionVersion = useRef(0);
+  const [restoredAt, setRestoredAt] = useState<string | null>(null);
+  const waitingForEmail = Platform.OS === 'web' && !!user && !session && !isEmailVerified;
+  const lastOpen = useRef<string | null>(null);
+  const currentUser = useRef(user?.id);
+  const pendingReturn = useRef(false);
+
+  const resetResult = () => {
+    selectionVersion.current++;
+    setAiAnalysis(null);
+    setPrediction(null);
+    setShowPredictionOverlay(false);
+    setSelectedLevelId(null);
+    setRestoredAt(null);
+    setErrorMessage(null);
+  };
+
+  const openAccount = () => {
+    if (isGuest) {
+      rememberChart({ symbol: selectedSymbol, interval: selectedInterval, analysis: aiAnalysis, prediction });
+      trackJourney('account_click');
+    }
+    router.push('/(onboarding)/account');
+  };
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const route = JSON.stringify([incomingSymbol, analysisId, predictionId]);
+    if (lastOpen.current !== route) {
+      lastOpen.current = route;
+      trackJourney('chart_open');
+    }
+    if (currentUser.current && currentUser.current !== user?.id) {
+      pendingReturn.current = false;
+      resetResult();
+    }
+    currentUser.current = user?.id;
+    // Direct navigation and history always have priority.
+    if (incomingSymbol || analysisId || predictionId) {
+      pendingReturn.current = false;
+      clearHandoff();
+      return;
+    }
+    if (!user) return;
+    if (session && pendingReturn.current) {
+      pendingReturn.current = false;
+      trackJourney('session_return');
+    }
+    const chart = resumeChart();
+    if (!chart) return;
+    resetResult();
+    setSelectedSymbol(chart.symbol);
+    setSelectedName(chart.symbol);
+    setSelectedInterval(chart.interval);
+    if (chart.analysis && chart.prediction) {
+      setAiAnalysis(chart.analysis);
+      setPrediction(chart.prediction);
+      setShowPredictionOverlay(true);
+      setRestoredAt(chart.analysis.analyzedAt);
+      trackJourney('chart_restored');
+    }
+    pendingReturn.current = !session;
+    if (session) trackJourney('session_return');
+  }, [user?.id, !!session, incomingSymbol, analysisId, predictionId]);
+
   // Load unified Atlas run when navigated from history
   useEffect(() => {
     if (!analysisId && !predictionId) return;
 
+    resetResult();
+    const version = selectionVersion.current;
     let cancelled = false;
 
     async function loadAtlasRun() {
@@ -120,7 +189,7 @@ export default function AnalyzeScreen() {
         let analysisData = analysisId ? await getAnalysis(analysisId) : null;
         let predictionData = predictionId ? await getPrediction(predictionId) : null;
 
-        if (cancelled) return;
+        if (cancelled || version !== selectionVersion.current) return;
 
         const siblingPredictionId = predictionId ?? analysisData?.predictionId;
         const siblingAnalysisId = analysisId ?? predictionData?.analysisId;
@@ -132,7 +201,7 @@ export default function AnalyzeScreen() {
           analysisData = await getAnalysis(siblingAnalysisId);
         }
 
-        if (cancelled) return;
+        if (cancelled || version !== selectionVersion.current) return;
 
         if (analysisData?.success && analysisData.analysis) {
           const saved = analysisData.analysis as unknown as EnhancedAIAnalysis;
@@ -176,8 +245,7 @@ export default function AnalyzeScreen() {
 
     if (analysisId || predictionId) return;
 
-    setAiAnalysis(null);
-    setErrorMessage(null);
+    resetResult();
   }, [incomingSymbol, analysisId, predictionId]);
 
   // Clear push-alert feedback after a short delay.
@@ -271,7 +339,7 @@ export default function AnalyzeScreen() {
     queryKey: ['usage'],
     queryFn: getUsage,
     staleTime: 1000 * 60,
-    enabled: !!user,
+    enabled: !!user && !!session,
   });
 
   const { data: guestStatus, refetch: refetchGuestStatus } = useQuery({
@@ -366,17 +434,20 @@ export default function AnalyzeScreen() {
   const handleSelectSymbol = (symbol: string, name: string) => {
     setSelectedSymbol(symbol);
     setSelectedName(name);
-    setAiAnalysis(null);
-    setPrediction(null);
-    setShowPredictionOverlay(false);
+    resetResult();
   };
 
   // Unified analysis: forecast first, then levels/setups conditioned on the
   // forecast lean so the two outputs stay consistent and never contradict.
   const handleAnalyze = async () => {
+    if (waitingForEmail) {
+      setShowEmailVerificationModal(true);
+      return;
+    }
+    const version = selectionVersion.current;
     if (isGuest) {
       if (analyzeLocked) {
-        router.push('/(onboarding)/account');
+        openAccount();
         return;
       }
 
@@ -393,11 +464,18 @@ export default function AnalyzeScreen() {
         if (!result.success || !result.prediction || !result.analysis) {
           throw new Error(result.error || 'Analysis failed');
         }
+        if (version !== selectionVersion.current) {
+          await refetchGuestStatus();
+          return;
+        }
         setPrediction(result.prediction);
         setShowPredictionOverlay(true);
         setAiAnalysis(result.analysis);
+        trackJourney('guest_complete');
         await refetchGuestStatus();
       } catch (err) {
+        if (version !== selectionVersion.current) return;
+        trackJourney('guest_error');
         console.error('Guest analyze error:', err);
         const errorMsg = friendlyAtlasError(err instanceof Error ? err.message : 'Please try again');
         setErrorMessage(errorMsg);
@@ -426,18 +504,26 @@ export default function AnalyzeScreen() {
         throw new Error(result.error || 'Analysis failed');
       }
       const pred = result.prediction;
-      setPrediction(pred);
-      setShowPredictionOverlay(true);
+      // Commit both halves together to avoid mixing results.
 
       const analysis = await analyzeChartData(selectedSymbol, selectedInterval, safeChartData, {
         direction: pred.direction,
         confidence: pred.confidence,
         predictionId: pred.id ?? result.predictionId,
       }, chartFreshness);
-      setAiAnalysis(analysis);
+      if (version === selectionVersion.current) {
+        setRestoredAt(null);
+        setPrediction(pred);
+        setShowPredictionOverlay(true);
+        setAiAnalysis(analysis);
+        if (Platform.OS === 'web') trackJourney('atlas_complete');
+      }
 
       queryClient.invalidateQueries({ queryKey: ['usage'] });
     } catch (err) {
+      queryClient.invalidateQueries({ queryKey: ['usage'] });
+      if (version !== selectionVersion.current) return;
+      if (Platform.OS === 'web') trackJourney('atlas_error');
       console.error('Analyze error:', err);
       const errorMsg = friendlyAtlasError(err instanceof Error ? err.message : 'Please try again');
       const isLimitError =
@@ -572,7 +658,7 @@ export default function AnalyzeScreen() {
                 </View>
                 <TouchableOpacity
                   style={styles.upgradeButton}
-                  onPress={() => router.push('/(onboarding)/account')}
+                  onPress={openAccount}
                   activeOpacity={0.7}
                 >
                   <Text style={styles.upgradeButtonText}>Sign up</Text>
@@ -660,9 +746,7 @@ export default function AnalyzeScreen() {
               ]}
               onPress={() => {
                 setSelectedInterval(opt.value);
-                setAiAnalysis(null);
-                setPrediction(null);
-                setShowPredictionOverlay(false);
+                resetResult();
               }}
             >
               <Text
@@ -826,10 +910,17 @@ export default function AnalyzeScreen() {
         {/* Unified AI Analysis CTA */}
         <View style={styles.aiSection}>
           <View style={styles.ctaWrap}>
+            {restoredAt && (
+              <Text style={styles.aiHint} testID="guest-chart-restored">
+                {selectedSymbol} guest analysis from {new Date(restoredAt).toLocaleTimeString()}. No extra run used. This snapshot is not saved to History.
+              </Text>
+            )}
             <Button
               title={
                 isAnalyzing
                   ? 'Atlas is analyzing…'
+                  : waitingForEmail
+                  ? 'Verify email to unlock Atlas'
                   : analyzeLocked
                   ? isGuest
                     ? 'Create a free account'
@@ -841,10 +932,10 @@ export default function AnalyzeScreen() {
               fullWidth
               loading={isAnalyzing}
               disabled={
-                isLoadingData ||
-                safeChartData.length === 0 ||
-                (!isGuest && !usage) ||
-                (isGuest && guestStatus === undefined)
+                !waitingForEmail && !(isGuest && guestLocked) && (
+                  isLoadingData || safeChartData.length === 0 ||
+                  (!isGuest && !usage) || (isGuest && guestStatus === undefined)
+                )
               }
               variant={analyzeLocked ? 'secondary' : 'primary'}
               testID="atlas-analyze-cta"
@@ -860,7 +951,7 @@ export default function AnalyzeScreen() {
                 <Button
                   title={isGuest ? 'Create a free account' : 'Upgrade for More'}
                   onPress={() =>
-                    router.push(isGuest ? '/(onboarding)/account' : '/premium')
+                    isGuest ? openAccount() : router.push('/premium')
                   }
                   variant="primary"
                   size="sm"
@@ -871,7 +962,7 @@ export default function AnalyzeScreen() {
             </View>
           )}
           <Text style={[styles.aiHint, analyzeLocked && styles.aiHintWarning]}>
-            {isGuest
+            {waitingForEmail ? 'Use the link in your inbox. You can resend it here.' : isGuest
               ? analyzeLocked
                 ? "You've used your free analysis. Create an account for 3 Atlas runs per week."
                 : 'No account needed. One analysis on any ticker.'
@@ -1098,7 +1189,7 @@ export default function AnalyzeScreen() {
 
         {isGuest && (aiAnalysis || analyzeLocked) && (
           <GuestConversionCard
-            onSignup={() => router.push('/(onboarding)/account')}
+            onSignup={openAccount}
           />
         )}
 

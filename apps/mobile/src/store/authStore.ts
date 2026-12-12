@@ -1,3 +1,5 @@
+import { clearHandoff } from '../lib/atlasHandoff';
+import { clearCampaign } from '../lib/growthEvents';
 import { create } from 'zustand';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
@@ -19,7 +21,7 @@ interface AuthState {
   initialize: () => Promise<void>;
   signOut: () => Promise<boolean>;
   checkSubscriptionStatus: () => Promise<boolean>;
-  refreshSubscription: () => Promise<void>;
+  refreshSubscription: () => Promise<boolean>;
   checkEmailVerification: () => Promise<boolean>;
   refreshSession: () => Promise<void>;
   setShowEmailVerificationModal: (show: boolean) => void;
@@ -110,7 +112,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       // Set up auth state change listener (only once)
       supabase.auth.onAuthStateChange(async (event, session) => {
-        console.log('Auth state change:', event);
+        if (event === 'SIGNED_OUT') { clearHandoff(); clearCampaign(); }
 
         // When Supabase reports null session (e.g. TOKEN_REFRESHED failure or transient),
         // try refresh once before clearing so we don't log the user out on blips (e.g. opening settings).
@@ -294,6 +296,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   signOut: async (): Promise<boolean> => {
     const clearStateAndReturn = () => {
+      clearHandoff();
+      clearCampaign();
       set({
         session: null,
         user: null,
