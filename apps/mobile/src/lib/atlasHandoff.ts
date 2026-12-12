@@ -11,40 +11,94 @@ const key = 'cs:guest-chart:v1';
 const lifetime = 20 * 60_000;
 const intervals = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y']);
 
+type Store = 'sessionStorage' | 'localStorage';
+const maxSize = 256_000;
+
+function remove(store: Store) {
+  try { window[store].removeItem(key); } catch { /* Storage unavailable. */ }
+}
+
 export function clearHandoff() {
-  try { window.sessionStorage.removeItem(key); } catch { /* Private browsing or native. */ }
+  remove('sessionStorage');
+  remove('localStorage');
 }
 
-// Only called on an explicit guest account CTA. Never persist a signed-in history
-// row, credentials, chart bars or profile data. Never submit a snapshot to the API.
-export function rememberChart(chart: Snapshot, now = Date.now()) {
+// Recheck the current timestamp before removing anything. A later signup may
+// have replaced this key while the original tab was asleep.
+function readSnapshot(store: Store, now: number, schedule = false) {
   try {
-    clearHandoff();
-    const raw = JSON.stringify({ ...chart, saved: now });
-    if (raw.length <= 256_000) window.sessionStorage.setItem(key, raw);
-  } catch { /* A blocked or full browser store must not block signup. */ }
-}
-
-export function resumeChart(now = Date.now()): Snapshot | null {
-  try {
-    const raw = window.sessionStorage.getItem(key);
+    const raw = window[store].getItem(key);
     if (!raw) return null;
-    clearHandoff();
-    if (raw.length > 256_000) return null;
-    const { saved, symbol, interval, analysis: a, prediction: p } = JSON.parse(raw);
+    if (raw.length > maxSize) { remove(store); return null; }
+    const { saved, owner, symbol, interval, analysis: a, prediction: p } = JSON.parse(raw);
     if (!Number.isFinite(saved) || saved > now || now - saved >= lifetime ||
+        (store === 'localStorage' && (typeof owner !== 'string' || !owner)) ||
         typeof symbol !== 'string' || !/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) ||
-        !intervals.has(interval)) return null;
+        !intervals.has(interval)) {
+      remove(store);
+      return null;
+    }
+    if (schedule) {
+      window.setTimeout?.(() => readSnapshot(store, Date.now()), lifetime - (now - saved));
+    }
+    // The chart and detail sheet read nested level fields on render.
+    const validLevels = (levels: unknown) => Array.isArray(levels) && levels.every(level =>
+      Number.isFinite(level?.price) && Number.isFinite(level?.factors?.historicalTouches?.count) &&
+      Number.isFinite(level?.zone?.low) && Number.isFinite(level?.zone?.high) &&
+      (Number.isFinite(level?.distanceATR) || Number.isFinite(level?.distancePercent)));
     const usable = a && p && a.symbol === symbol && p.symbol === symbol &&
       a.timeframe === interval && p.interval === interval &&
-      Array.isArray(a.supportLevels) && Array.isArray(a.resistanceLevels) &&
+      validLevels(a.supportLevels) && validLevels(a.resistanceLevels) &&
       (!a.guide || Array.isArray(a.guide.whatToWatch)) &&
       Array.isArray(p.projectedPath) && typeof p.direction === 'string' &&
       Number.isFinite(p.expectedChangePct) && Number.isFinite(a.currentPrice) &&
       Number.isFinite(Date.parse(a.analyzedAt)) && now - Date.parse(a.analyzedAt) < lifetime &&
       Date.parse(a.analyzedAt) <= now + 60_000;
-    return { symbol, interval, analysis: usable ? a : null, prediction: usable ? p : null };
-  } catch { return null; }
+    const chart: Snapshot = { symbol, interval, analysis: usable ? a : null, prediction: usable ? p : null };
+    return { saved, owner, chart };
+  } catch { remove(store); return null; }
+}
+
+// Browsers can suspend timers or close all tabs. Also prune on next load.
+if (typeof window !== 'undefined') {
+  readSnapshot('localStorage', Date.now(), true);
+  readSnapshot('sessionStorage', Date.now(), true);
+}
+
+// Until email signup succeeds the guest result belongs only to this tab.
+export function rememberChart(chart: Snapshot, now = Date.now()) {
+  try {
+    remove('sessionStorage');
+    const raw = JSON.stringify({ ...chart, saved: now });
+    if (raw.length > maxSize) return;
+    window.sessionStorage.setItem(key, raw);
+    readSnapshot('sessionStorage', now, true);
+  } catch { /* Storage failure must not block signup. */ }
+}
+
+// Only the pending account can resume a shared snapshot. Never write the email,
+// password or tokens. Preserve the initial timestamp even on a delayed signup.
+export function sharePendingChart(userId: string, now = Date.now()) {
+  const entry = readSnapshot('sessionStorage', now);
+  if (!userId || !entry) return;
+  try {
+    const raw = JSON.stringify({ ...entry.chart, saved: entry.saved, owner: userId });
+    if (raw.length > maxSize) return;
+    window.localStorage.setItem(key, raw);
+    if (readSnapshot('localStorage', now, true)) remove('sessionStorage');
+  } catch { /* Keep same-tab restore if shared storage is blocked. */ }
+}
+
+export function peekChart(now = Date.now(), userId?: string): Snapshot | null {
+  const shared = readSnapshot('localStorage', now);
+  if (shared && shared.owner === userId) return shared.chart;
+  return readSnapshot('sessionStorage', now)?.chart ?? null;
+}
+
+export function consumeChart(now = Date.now(), userId?: string): Snapshot | null {
+  const chart = peekChart(now, userId);
+  if (chart) clearHandoff();
+  return chart;
 }
 
 // The profile API only accepts snake_case. Empty answers must not erase old preferences.

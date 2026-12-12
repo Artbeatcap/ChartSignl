@@ -1,4 +1,4 @@
-import { rememberChart, resumeChart, clearHandoff } from '../../lib/atlasHandoff';
+import { rememberChart, peekChart, consumeChart, clearHandoff } from '../../lib/atlasHandoff';
 import { trackJourney } from '../../lib/growthEvents';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -128,6 +128,11 @@ export default function AnalyzeScreen() {
     setErrorMessage(null);
   };
 
+  const signInAfterVerification = waitingForEmail ? () => {
+    setShowEmailVerificationModal(false);
+    router.replace('/(onboarding)/account');
+  } : undefined;
+
   const openAccount = () => {
     if (isGuest) {
       rememberChart({ symbol: selectedSymbol, interval: selectedInterval, analysis: aiAnalysis, prediction });
@@ -145,6 +150,7 @@ export default function AnalyzeScreen() {
     }
     if (currentUser.current && currentUser.current !== user?.id) {
       pendingReturn.current = false;
+      clearHandoff();
       resetResult();
     }
     currentUser.current = user?.id;
@@ -155,11 +161,13 @@ export default function AnalyzeScreen() {
       return;
     }
     if (!user) return;
+    // The original tab can receive a session from a different verification tab.
+    // The callback tab still needs the shared snapshot after auth sync.
     if (session && pendingReturn.current) {
       pendingReturn.current = false;
-      trackJourney('session_return');
+      return;
     }
-    const chart = resumeChart();
+    const chart = session ? consumeChart(Date.now(), user.id) : peekChart(Date.now(), user.id);
     if (!chart) return;
     resetResult();
     setSelectedSymbol(chart.symbol);
@@ -170,7 +178,7 @@ export default function AnalyzeScreen() {
       setPrediction(chart.prediction);
       setShowPredictionOverlay(true);
       setRestoredAt(chart.analysis.analyzedAt);
-      trackJourney('chart_restored');
+      if (session) trackJourney('chart_restored');
     }
     pendingReturn.current = !session;
     if (session) trackJourney('session_return');
@@ -432,6 +440,7 @@ export default function AnalyzeScreen() {
 
   // Handle symbol selection
   const handleSelectSymbol = (symbol: string, name: string) => {
+    if (Platform.OS === 'web') clearHandoff();
     setSelectedSymbol(symbol);
     setSelectedName(name);
     resetResult();
@@ -617,6 +626,7 @@ export default function AnalyzeScreen() {
           {!!user && showEmailVerificationModal && (
             <EmailVerificationBanner 
               variant="modal" 
+              onSignIn={signInAfterVerification}
               onDismiss={() => setShowEmailVerificationModal(false)}
             />
           )}
@@ -627,7 +637,7 @@ export default function AnalyzeScreen() {
             showsVerticalScrollIndicator={false}
           >
         {/* Email Verification Banner - persistent reminder */}
-        {!!user && !isEmailVerified && <EmailVerificationBanner variant="banner" />}
+        {!!user && !isEmailVerified && <EmailVerificationBanner variant="banner" onSignIn={signInAfterVerification} />}
         
         {/* Header */}
         <View style={styles.header}>
@@ -745,6 +755,7 @@ export default function AnalyzeScreen() {
                 selectedInterval === opt.value && styles.intervalButtonActive,
               ]}
               onPress={() => {
+                if (Platform.OS === 'web') clearHandoff();
                 setSelectedInterval(opt.value);
                 resetResult();
               }}
@@ -972,6 +983,11 @@ export default function AnalyzeScreen() {
                 : `${atlasRunsShown}/${weeklyAtlasLimit} free Atlas runs this week`
               : 'Atlas forecast + key levels — in one tap'}
           </Text>
+          {signInAfterVerification && (
+            <TouchableOpacity testID="verification-sign-in" onPress={signInAfterVerification}>
+              <Text style={[styles.aiHint, { color: colors.primary[600] }]}>Verified on another device? Sign in</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {prediction && <PredictionSummary prediction={prediction} />}

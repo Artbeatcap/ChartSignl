@@ -1,4 +1,4 @@
-import { onboardingFields } from '../../lib/atlasHandoff';
+import { clearHandoff, onboardingFields } from '../../lib/atlasHandoff';
 import { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -143,6 +143,7 @@ export default function AuthCallbackScreen() {
 
         if (callbackType === 'oauth') setMessage('Completing sign in...');
 
+        if (Platform.OS === 'web' && callbackType === 'recovery') clearHandoff();
         if (authCode && !accessToken) {
           const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(authCode);
           if (exchangeError) {

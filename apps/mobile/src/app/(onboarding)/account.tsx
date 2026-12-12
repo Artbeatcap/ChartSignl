@@ -1,4 +1,4 @@
-import { onboardingFields, confirmationRedirect } from '../../lib/atlasHandoff';
+import { sharePendingChart, onboardingFields, confirmationRedirect } from '../../lib/atlasHandoff';
 import { trackJourney } from '../../lib/growthEvents';
 import { useState, useRef, useEffect } from 'react';
 import { 
@@ -63,14 +63,17 @@ function parseOAuthCallback(url: string) {
 export default function AccountScreen() {
   const router = useRouter();
   const { answers } = useOnboardingStore();
-  const { session, setPendingEmailVerification, setSession, setUserPendingVerification } = useAuthStore();
+  const { user, session, setPendingEmailVerification, setSession, setUserPendingVerification } = useAuthStore();
   
-  // Flow state
-  const [step, setStep] = useState<AuthStep>('email');
-  const [accountStatus, setAccountStatus] = useState<AccountStatus>('unknown');
+  // Reuse only the pending email in memory. Never put credentials in a route.
+  const pendingEmail = Platform.OS === 'web' && !session && !user?.email_confirmed_at
+    ? user?.email || '' : '';
+
+  const [step, setStep] = useState<AuthStep>(pendingEmail ? 'password' : 'email');
+  const [accountStatus, setAccountStatus] = useState<AccountStatus>(pendingEmail ? 'exists' : 'unknown');
   
   // Form state
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(pendingEmail);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -284,6 +287,7 @@ export default function AccountScreen() {
         const needsEmailVerification = !data.user.email_confirmed_at;
         
         if (needsEmailVerification) {
+          if (Platform.OS === 'web' && !data.session) sharePendingChart(data.user.id);
           setPendingEmailVerification(true);
           if (Platform.OS === 'web') trackJourney('verification_pending');
         }

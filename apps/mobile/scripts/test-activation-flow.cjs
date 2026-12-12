@@ -56,7 +56,8 @@ const core = {
   CHART_INTERVAL_OPTIONS: [{ value: '3mo', label: '3M' }, { value: '1y', label: '1Y' }],
 };
 const fixture = { user: null, session: null, isEmailVerified: true, isInitialized: true };
-const router = { push: route => routes.push(route) };
+const handoff = load('lib/atlasHandoff.ts');
+const router = { replace: route => routes.push(route), push: route => routes.push(route) };
 const routes = [], calls = [], events = [];
 let params, guestDelay;
 const AnalyzeScreen = load('app/(tabs)/analyze.tsx', {
@@ -83,7 +84,7 @@ const AnalyzeScreen = load('app/(tabs)/analyze.tsx', {
   '../../lib/chartViewport': {}, '../../lib/atlasError': {friendlyAtlasError: String},
   '../../lib/apiConfig': { API_URL: 'https://fixture.invalid' },
   '../../lib/usage': load('lib/usage.ts', { '@chartsignl/core': core }),
-  '../../lib/atlasHandoff': load('lib/atlasHandoff.ts'),
+  '../../lib/atlasHandoff': handoff,
   '../../lib/growthEvents': load('lib/growthEvents.ts'),
   '../../lib/api': {
     async runGuestAnalyze(symbol, interval) {
@@ -114,11 +115,14 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
   global.IS_REACT_ACT_ENVIRONMENT = true;
   global.fetch = () => { throw new Error('Network disabled'); };
   const storage = new Map();
+  const shared = new Map();
+  const key = 'cs:guest-chart:v1';
+  const store = map => ({
+    setItem: (k,v) => map.set(k,v), getItem: k => map.get(k) ?? null, removeItem: k => map.delete(k),
+  });
   global.window = {
     HTMLIFrameElement: class {},
-    sessionStorage: {
-      setItem: (k,v) => storage.set(k,v), getItem: k => storage.get(k) ?? null, removeItem: k => storage.delete(k),
-    },
+    sessionStorage: store(storage), localStorage: store(shared),
     posthog: { has_opted_in_capturing: () => true, capture: (name, tags) => events.push({name, tags}) },
   };
   const ownerDocument = window.document = {addEventListener() {}, defaultView: window};
@@ -170,8 +174,14 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
   assert.equal(find('StockChart').showPrediction, false);
   assert.deepEqual(find('StockChart').supportLevels, []);
   assert.ok(!storage.has('cs:guest-chart:v1'));
-  await t.test('pending email users can reopen verification without a model call', async () => {
-    storage.set('cs:guest-chart:v1', staged);
+  function stageSignup() {
+    storage.set(key, staged);
+    handoff.sharePendingChart(fixture.user.id);
+    assert.equal(storage.has(key), false);
+    assert.equal(JSON.parse(shared.get(key)).saved, JSON.parse(staged).saved);
+  }
+  await t.test('tab A can reopen verification and sync before tab B consumes the guest chart', async () => {
+    stageSignup();
     fixture.session = null;
     fixture.isEmailVerified = false;
     fixture.setShowEmailVerificationModal = visible => { fixture.showEmailVerificationModal = visible; };
@@ -189,7 +199,115 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
     fixture.session = {user: fixture.user};
     fixture.isEmailVerified = true;
     open('', 'pending');
-    assert.equal(events.filter(e => e.name === 'cs_session_return').length, before + 1);
+    assert.equal(find('StockChart').symbol, 'NVDA');
+    assert.ok(shared.has(key), 'auth sync in tab A must not consume the chart before tab B mounts');
+    const tabA = window.sessionStorage;
+    try {
+      window.sessionStorage = store(new Map());
+      open('', 'verification-tab');
+      assert.equal(find('StockChart').symbol, 'NVDA');
+      assert.equal(find('StockChart').supportLevels[0].price, 99);
+      assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
+      assert.equal(events.filter(e => e.name === 'cs_session_return').length, before + 1);
+      assert.equal(shared.has(key), false);
+    } finally { window.sessionStorage = tabA; }
+  });
+  await t.test('sign in on the original device after verifying elsewhere', () => {
+    stageSignup();
+    fixture.session = null;
+    fixture.isEmailVerified = false;
+    open('', 'waiting-desktop');
+    act(() => find('TouchableOpacity', p => p.testID === 'verification-sign-in').onPress());
+    assert.equal(routes.at(-1), '/(onboarding)/account');
+    assert.equal(fixture.showEmailVerificationModal, false);
+    assert.ok(shared.has(key));
+    fixture.session = {user: fixture.user};
+    fixture.isEmailVerified = true;
+    open('', 'signed-in-desktop');
+    assert.equal(find('StockChart').symbol, 'NVDA');
+    assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
+    assert.equal(shared.has(key), false);
+  });
+  await t.test('pending peek preserves TTL, mismatched users cannot resume, logout clears both stores', () => {
+    stageSignup();
+    const original = shared.get(key);
+    assert.equal(handoff.peekChart(Date.now(), fixture.user.id).symbol, 'NVDA');
+    assert.equal(handoff.consumeChart(Date.now(), 'another-account'), null);
+    assert.equal(shared.get(key), original);
+    storage.set(key, staged);
+    handoff.clearHandoff();
+    assert.ok(!storage.has(key) && !shared.has(key));
+    stageSignup();
+    assert.equal(handoff.peekChart(JSON.parse(staged).saved + 20 * 60_000, fixture.user.id), null);
+    assert.ok(!shared.has(key));
+  });
+  await t.test('malformed shared levels cannot crash the chart on restore', () => {
+    stageSignup();
+    const entry = JSON.parse(shared.get(key));
+    delete entry.analysis.supportLevels[0].factors;
+    shared.set(key, JSON.stringify(entry));
+    const chart = handoff.consumeChart(Date.now(), fixture.user.id);
+    assert.equal(chart.analysis, null);
+    assert.equal(chart.prediction, null);
+    assert.ok(!shared.has(key));
+  });
+  await t.test('timer removes an expired chart without an additional navigation', () => {
+    const saved = JSON.parse(staged).saved;
+    const initial = Date.now;
+    let callback;
+    try {
+      window.setTimeout = (fn, delay) => {
+        assert.equal(delay, 15 * 60_000);
+        callback = fn;
+      };
+      storage.set(key, staged);
+      handoff.sharePendingChart(fixture.user.id, saved + 5 * 60_000);
+      assert.ok(shared.has(key));
+      Date.now = () => saved + 20 * 60_000;
+      callback();
+      assert.ok(!shared.has(key));
+    } finally {
+      Date.now = initial;
+      delete window.setTimeout;
+    }
+  });
+  await t.test('direct navigation overrides a pending shared chart', () => {
+    stageSignup();
+    open('?symbol=QQQ', 'explicit-new');
+    assert.equal(find('StockChart').symbol, 'QQQ');
+    assert.ok(!shared.has(key));
+  });
+  await t.test('same-tab verification reload keeps the original chart until the session exists', () => {
+    stageSignup();
+    fixture.session = null;
+    fixture.isEmailVerified = false;
+    fixture.showEmailVerificationModal = false;
+    open('', 'pending-before-reload');
+    assert.equal(find('StockChart').symbol, 'NVDA');
+    assert.equal(JSON.parse(shared.get(key)).saved, JSON.parse(staged).saved);
+    act(() => root.render(null));
+    fixture.session = {user: fixture.user};
+    fixture.isEmailVerified = true;
+    open('', 'after-callback');
+    assert.equal(find('StockChart').symbol, 'NVDA');
+    assert.equal(find('StockChart').interval, '1y');
+    assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
+    assert.equal(shared.has(key), false);
+    open('', 'later-remount');
+    assert.equal(find('StockChart').showPrediction, false);
+  });
+  await t.test('manual timeframe change while pending retires the old handoff', () => {
+    stageSignup();
+    fixture.session = null;
+    fixture.isEmailVerified = false;
+    open('', 'pending-change');
+    act(() => find('TouchableOpacity', p => p.children?.props?.children === '3M').onPress());
+    assert.equal(shared.has(key), false);
+    fixture.session = {user: fixture.user};
+    fixture.isEmailVerified = true;
+    open('', 'pending-change');
+    assert.equal(find('StockChart').interval, '3mo');
+    assert.equal(find('StockChart').showPrediction, false);
   });
   assert.deepEqual(calls, [['guest','NVDA','1y']]);
   await t.test('stale handoff is discarded, including both result layers', () => {
@@ -246,10 +364,11 @@ test('campaign capture requires consent, ignores untrusted parameters and respec
 });
 
 test('blocked or corrupted session storage never prevents signup', () => {
-  const {rememberChart, resumeChart} = load('lib/atlasHandoff.ts');
+  const {rememberChart, consumeChart} = load('lib/atlasHandoff.ts');
   global.window = {sessionStorage:{getItem:()=>'malformed', removeItem:()=>{}}};
-  assert.equal(resumeChart(), null);
+  assert.equal(consumeChart(), null);
   Object.defineProperty(window,'sessionStorage',{get(){ throw Error('storage blocked'); }, configurable:true});
+  Object.defineProperty(window,'localStorage',{get(){ throw Error('storage blocked'); }, configurable:true});
   assert.doesNotThrow(()=>rememberChart({symbol:'NVDA', interval:'1y'}));
-  assert.equal(resumeChart(), null);
+  assert.equal(consumeChart(), null);
 });

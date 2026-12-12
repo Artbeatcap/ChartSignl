@@ -81,7 +81,7 @@ const queryClient = new QueryClient({
 
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { isInitialized, isLoading, session, user, initialize } = useAuthStore();
-  const segments = useSegments();
+  const segments: readonly string[] = useSegments();
   const router = useRouter();
   const hasSeenNonEmptySegments = useRef(false);
 
@@ -177,6 +177,12 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     
     // Check if user has any auth (session OR user object for unverified users)
     const hasAuth = session || user;
+    // The web callback owns its final navigation. Redirecting on SIGNED_IN
+    // here can mount Analyze twice and consume the handoff before recovery.
+    if (Platform.OS === 'web' && segments[0] === 'auth' && segments[1] === 'callback') return;
+    // Pending users must be able to sign in after verifying on a different device.
+    if (Platform.OS === 'web' && !session && user &&
+        segments[0] === '(onboarding)' && segments[1] === 'account') return;
 
     if (!hasAuth && !inAuthGroup && !isGuestAnalyzeRoute) {
       // User is not signed in and trying to access protected route

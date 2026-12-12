@@ -9,15 +9,17 @@ import { useAuthStore } from '../store/authStore';
 interface EmailVerificationBannerProps {
   /** Whether to show as a compact banner or full modal */
   variant?: 'banner' | 'modal';
+  onSignIn?: () => void;
   /** Callback when user dismisses the banner */
   onDismiss?: () => void;
 }
 
 export function EmailVerificationBanner({ 
   variant = 'banner',
-  onDismiss 
+  onSignIn,
+  onDismiss
 }: EmailVerificationBannerProps) {
-  const { user, isEmailVerified, checkEmailVerification, refreshSession } = useAuthStore();
+  const { user, session, isEmailVerified, checkEmailVerification, refreshSession } = useAuthStore();
   const [isResending, setIsResending] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -34,13 +36,14 @@ export function EmailVerificationBanner({
   }, [resendCooldown]);
 
   useEffect(() => {
+    if (Platform.OS === 'web' && !session) return;
     // Periodically check if email was verified (e.g., user clicked link in another tab)
     const interval = setInterval(() => {
       checkEmailVerification();
     }, 15000); // Check every 15 seconds
 
     return () => clearInterval(interval);
-  }, [checkEmailVerification]);
+  }, [checkEmailVerification, session]);
 
   // Don't show if email is already verified or no user (after all hooks)
   const shouldHide = !user || isEmailVerified;
@@ -158,6 +161,11 @@ export function EmailVerificationBanner({
               </TouchableOpacity>
             )}
 
+            {onSignIn && (
+              <TouchableOpacity testID="verification-modal-sign-in" style={styles.dismissButton} onPress={onSignIn}>
+                <Text style={styles.refreshText}>Verified on another device? Sign in</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={styles.dismissButton}
               onPress={handleDismiss}
@@ -180,27 +188,34 @@ export function EmailVerificationBanner({
         <View style={styles.bannerTextContainer}>
           <Text style={styles.bannerTitle}>Verify your email</Text>
           <Text style={styles.bannerDescription}>
-            Check your inbox for a verification link to unlock all features.
+            {Platform.OS === 'web'
+              ? 'Open your verification link to continue. If you verified on another device, sign in here.'
+              : 'Check your inbox for a verification link to unlock all features.'}
           </Text>
         </View>
       </View>
       
       <View style={styles.bannerActions}>
-        {/* Refresh button to check if verified */}
-        <TouchableOpacity
-          style={styles.refreshButton}
-          onPress={handleRefreshStatus}
-          disabled={isRefreshing}
-        >
-          {isRefreshing ? (
-            <ActivityIndicator size="small" color={colors.primary[600]} />
-          ) : (
-            <>
-              <Ionicons name="refresh" size={16} color={colors.primary[600]} />
-              <Text style={styles.refreshText}>I've verified</Text>
-            </>
-          )}
-        </TouchableOpacity>
+        {onSignIn ? (
+          <TouchableOpacity style={styles.refreshButton} onPress={onSignIn}>
+            <Text style={styles.refreshText}>Sign in</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={styles.refreshButton}
+            onPress={handleRefreshStatus}
+            disabled={isRefreshing}
+          >
+            {isRefreshing ? (
+              <ActivityIndicator size="small" color={colors.primary[600]} />
+            ) : (
+              <>
+                <Ionicons name="refresh" size={16} color={colors.primary[600]} />
+                <Text style={styles.refreshText}>I've verified</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        )}
 
         {showSuccess ? (
           <View style={styles.bannerSuccess}>
