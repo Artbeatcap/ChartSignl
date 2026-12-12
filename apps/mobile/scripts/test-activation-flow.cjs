@@ -372,3 +372,88 @@ test('blocked or corrupted session storage never prevents signup', () => {
   assert.doesNotThrow(()=>rememberChart({symbol:'NVDA', interval:'1y'}));
   assert.equal(consumeChart(), null);
 });
+
+test('signup, banner, modal and sign-in share one verification deadline per address', async t => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  let now = 100_000;
+  const timers = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(global, 'setTimeout', (fn, ms) => timers.push({fn, at: now + ms}));
+  function advance(ms) {
+    now += ms;
+    act(() => {
+      while (timers.some(timer => timer.at <= now)) {
+        timers.splice(timers.findIndex(timer => timer.at <= now), 1)[0].fn();
+      }
+    });
+  }
+  const email = 'pending@example.test';
+  const requests = [];
+  let respond;
+  const resend = load('lib/verificationResend.ts', {
+    zustand: require('zustand'),
+    'react-native': {Platform: {OS: 'web'}},
+    './atlasHandoff': {confirmationRedirect: () => ({emailRedirectTo: 'https://fixture.test/auth/callback'})},
+    './supabase': {supabase: {auth: {resend: options => {
+      requests.push(options);
+      return new Promise(resolve => { respond = resolve; });
+    }}}},
+  });
+  const displayed = {};
+  function Control({name, address}) {
+    displayed[name] = resend.useVerificationResend(address);
+    return null;
+  }
+  global.window = {HTMLIFrameElement: class {}};
+  const ownerDocument = window.document = {addEventListener() {}, defaultView: window};
+  const root = createRoot({nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {}});
+  t.after(() => act(() => root.unmount()));
+  function render(...controls) {
+    act(() => root.render(controls.map(name => React.createElement(Control, {
+      key: name, name, address: name === 'other' ? 'different@example.test' : email,
+    }))));
+  }
+
+  resend.verificationSent(' Pending@Example.test ');
+  render('modal', 'banner', 'other');
+  assert.equal(displayed.modal.resendCooldown, 60);
+  assert.equal(displayed.banner.resendCooldown, 60);
+  assert.equal(displayed.other.resendCooldown, 0);
+  render('banner');
+  advance(37_400); // Simulate delayed timers after a backgrounded tab.
+  render('modal', 'banner', 'account');
+  assert.equal(displayed.modal.resendCooldown, 23);
+  assert.equal(displayed.account.resendCooldown, 23);
+  advance(22_599);
+  assert.equal(displayed.banner.resendCooldown, 1);
+  assert.equal(await resend.resendVerification(email), false);
+  assert.equal(requests.length, 0);
+  advance(1);
+  assert.equal(displayed.modal.resendCooldown, 0);
+
+  let first;
+  act(() => { first = resend.resendVerification(email); });
+  assert.ok(displayed.account.isResending);
+  assert.equal(await resend.resendVerification(email.toUpperCase()), false);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0], {type: 'signup', email,
+    options: {emailRedirectTo: 'https://fixture.test/auth/callback'}});
+  await act(async () => {
+    respond({error: null});
+    assert.equal(await first, true);
+  });
+  assert.equal(displayed.banner.resendCooldown, 60);
+  assert.equal(displayed.modal.resendCooldown, 60);
+  assert.equal(await resend.resendVerification(email), false);
+  advance(60_000);
+  assert.equal(displayed.account.resendCooldown, 0);
+
+  await act(async () => {
+    const failed = resend.resendVerification(email);
+    respond({error: new Error('Offline')});
+    await assert.rejects(failed, /Offline/);
+  });
+  assert.equal(displayed.modal.isResending, false);
+  assert.equal(displayed.modal.resendCooldown, 0);
+  assert.equal(timers.length, 0);
+});

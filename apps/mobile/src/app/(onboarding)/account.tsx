@@ -1,3 +1,4 @@
+import { resendVerification, useVerificationResend, verificationSent } from '../../lib/verificationResend';
 import { sharePendingChart, onboardingFields, confirmationRedirect } from '../../lib/atlasHandoff';
 import { trackJourney } from '../../lib/growthEvents';
 import { useState, useRef, useEffect } from 'react';
@@ -74,6 +75,7 @@ export default function AccountScreen() {
   
   // Form state
   const [email, setEmail] = useState(pendingEmail);
+  const { resendCooldown, isResending } = useVerificationResend(email);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -214,18 +216,11 @@ export default function AccountScreen() {
       return;
     }
 
+    if (isLoading || isResending || resendCooldown > 0) return;
     setIsLoading(true);
-    setError(null);
-
     try {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        options: Platform.OS === 'web' ? confirmationRedirect() : undefined,
-        email: email.trim().toLowerCase(),
-      });
-
-      if (error) throw error;
-
+      if (!(await resendVerification(email))) return;
+      setError(null);
       if (Platform.OS === 'web') {
         window.alert('Verification email sent! Please check your inbox and click the link to verify your account.');
       } else {
@@ -237,7 +232,7 @@ export default function AccountScreen() {
       }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to send verification email';
-      setError(errorMessage);
+      setError('Verification email could not be sent. ' + errorMessage);
     } finally {
       setIsLoading(false);
     }
@@ -287,6 +282,7 @@ export default function AccountScreen() {
         const needsEmailVerification = !data.user.email_confirmed_at;
         
         if (needsEmailVerification) {
+          if (Platform.OS === 'web') verificationSent(data.user.email || email);
           if (Platform.OS === 'web' && !data.session) sharePendingChart(data.user.id);
           setPendingEmailVerification(true);
           if (Platform.OS === 'web') trackJourney('verification_pending');
@@ -655,12 +651,15 @@ export default function AccountScreen() {
           <Text style={styles.errorText}>{error}</Text>
           {(error.toLowerCase().includes('verify') || error.toLowerCase().includes('verification')) && (
             <TouchableOpacity 
-              onPress={handleResendVerification} 
-              disabled={isLoading}
+              testID="verification-account-resend"
+              accessibilityRole="button"
+              accessibilityState={{ disabled: isLoading || isResending || resendCooldown > 0 }}
+              onPress={handleResendVerification}
+              disabled={isLoading || isResending || resendCooldown > 0}
               style={styles.resendButton}
             >
               <Text style={styles.resendButtonText}>
-                Resend verification email
+                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend verification email'}
               </Text>
             </TouchableOpacity>
           )}

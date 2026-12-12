@@ -1,9 +1,8 @@
-import { confirmationRedirect } from '../lib/atlasHandoff';
+import { resendVerification, useVerificationResend } from '../lib/verificationResend';
 import { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Modal, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../theme';
-import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/authStore';
 
 interface EmailVerificationBannerProps {
@@ -20,20 +19,16 @@ export function EmailVerificationBanner({
   onDismiss
 }: EmailVerificationBannerProps) {
   const { user, session, isEmailVerified, checkEmailVerification, refreshSession } = useAuthStore();
-  const [isResending, setIsResending] = useState(false);
+  const { resendCooldown, isResending } = useVerificationResend(user?.email);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [resendCooldown, setResendCooldown] = useState(0);
   const [showSuccess, setShowSuccess] = useState(false);
   const [showModal, setShowModal] = useState(true);
 
-  // All hooks must run unconditionally (before any early return) to satisfy Rules of Hooks
   useEffect(() => {
-    // Countdown timer for resend cooldown
-    if (resendCooldown > 0) {
-      const timer = setTimeout(() => setResendCooldown(resendCooldown - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [resendCooldown]);
+    if (!showSuccess) return;
+    const timer = setTimeout(() => setShowSuccess(false), 3000);
+    return () => clearTimeout(timer);
+  }, [showSuccess]);
 
   useEffect(() => {
     if (Platform.OS === 'web' && !session) return;
@@ -52,21 +47,9 @@ export function EmailVerificationBanner({
   }
 
   const handleResendEmail = async () => {
-    if (resendCooldown > 0 || isResending) return;
-
-    setIsResending(true);
+    if (!user.email) return;
     try {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        options: Platform.OS === 'web' ? confirmationRedirect() : undefined,
-        email: user.email!,
-      });
-
-      if (error) throw error;
-
-      setShowSuccess(true);
-      setResendCooldown(60); // 60 second cooldown
-      setTimeout(() => setShowSuccess(false), 3000);
+      if (await resendVerification(user.email)) setShowSuccess(true);
     } catch (error) {
       console.error('Failed to resend verification email:', error);
       
@@ -80,8 +63,6 @@ export function EmailVerificationBanner({
       }
       
       console.error('Email verification error:', errorMessage);
-    } finally {
-      setIsResending(false);
     }
   };
 
@@ -145,6 +126,9 @@ export function EmailVerificationBanner({
               </View>
             ) : (
               <TouchableOpacity
+                testID="verification-modal-resend"
+                accessibilityRole="button"
+                accessibilityState={{ disabled: resendCooldown > 0 || isResending }}
                 style={[styles.resendButton, resendCooldown > 0 && styles.resendButtonDisabled]}
                 onPress={handleResendEmail}
                 disabled={resendCooldown > 0 || isResending}
@@ -224,6 +208,9 @@ export function EmailVerificationBanner({
           </View>
         ) : (
           <TouchableOpacity
+            testID="verification-banner-resend"
+            accessibilityRole="button"
+            accessibilityState={{ disabled: resendCooldown > 0 || isResending }}
             style={[styles.bannerResendButton, resendCooldown > 0 && styles.bannerResendButtonDisabled]}
             onPress={handleResendEmail}
             disabled={resendCooldown > 0 || isResending}
@@ -232,7 +219,7 @@ export function EmailVerificationBanner({
               <ActivityIndicator size="small" color={colors.white} />
             ) : (
               <Text style={styles.bannerResendText}>
-                {resendCooldown > 0 ? `${resendCooldown}s` : 'Resend'}
+                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend'}
               </Text>
             )}
           </TouchableOpacity>
@@ -275,6 +262,7 @@ const styles = StyleSheet.create({
   },
   bannerActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     marginTop: spacing.md,
     marginLeft: 40, // Align with text
