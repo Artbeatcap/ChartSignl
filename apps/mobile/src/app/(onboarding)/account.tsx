@@ -102,7 +102,8 @@ export default function AccountScreen() {
     }
   }, [session, isLoading, router]);
 
-  // Check if email exists in database (backend check-email is reliable; Supabase signIn returns same error for new vs wrong password)
+  // The lookup is only a hint. An older account can be outside the first
+  // admin user page, and a failed lookup also falls back to signup.
   const handleEmailSubmit = async () => {
     if (!email.trim()) {
       setError('Please enter your email');
@@ -238,6 +239,13 @@ export default function AccountScreen() {
     }
   };
 
+  const showSignIn = (notice: string | null = null) => {
+    setPassword('');
+    setConfirmPassword('');
+    setAccountStatus('exists');
+    setError(notice);
+  };
+
   // Handle sign up (new user)
   const handleSignUp = async () => {
     if (!password.trim()) {
@@ -265,17 +273,17 @@ export default function AccountScreen() {
         password,
       });
 
-      if (signUpError) {
-        // Check if user already exists (race condition or email check was wrong)
-        if (signUpError.message.toLowerCase().includes('already registered') ||
-            signUpError.message.toLowerCase().includes('already exists')) {
-          setAccountStatus('exists');
-          setConfirmPassword('');
-          setError('This email is already registered. Please sign in instead.');
-          return;
-        }
-        throw signUpError;
+      // Supabase may acknowledge a repeated signup with a masked user.
+      // Never turn that response into a pending user, resend timer or chart transfer.
+      const maskedSignup = Platform.OS === 'web' && !data?.session &&
+        data?.user?.identities?.length === 0;
+      if (maskedSignup || signUpError?.code === 'user_already_exists' ||
+          signUpError?.code === 'email_exists' ||
+          /already (registered|exists)/i.test(signUpError?.message ?? '')) {
+        showSignIn('Try signing in with your original method. If you used Google or Apple, choose that option below.');
+        return;
       }
+      if (signUpError) throw signUpError;
 
       if (data.user) {
         // Check if email confirmation is required
@@ -721,6 +729,13 @@ export default function AccountScreen() {
         Set a password for{'\n'}
         <Text style={styles.emailHighlight}>{email}</Text>
       </Text>
+
+      {Platform.OS === 'web' && (
+        <TouchableOpacity accessibilityRole="button" style={styles.resendButton}
+          onPress={() => showSignIn()} disabled={isLoading}>
+          <Text style={styles.resendButtonText}>Already have an account? Sign in</Text>
+        </TouchableOpacity>
+      )}
 
       {/* Password Input */}
       <View style={styles.inputContainer}>

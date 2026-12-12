@@ -457,3 +457,49 @@ test('signup, banner, modal and sign-in share one verification deadline per addr
   assert.equal(displayed.modal.resendCooldown, 0);
   assert.equal(timers.length, 0);
 });
+
+test('a masked repeat signup offers sign-in without starting verification', async t => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  global.window = { HTMLIFrameElement: class {} };
+  const ownerDocument = window.document = {addEventListener() {}, defaultView: window};
+  const root = createRoot({nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {}});
+  t.after(() => act(() => root.unmount()));
+  const effects = [];
+  const record = () => effects.push('unexpected side effect');
+  const Account = load('app/(onboarding)/account.tsx', {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
+    'react-native': {
+      ...components('View Text ScrollView TouchableOpacity TextInput KeyboardAvoidingView'),
+      Platform: {OS: 'web'}, StyleSheet: {create: styles => styles},
+    },
+    'react-native-safe-area-context': components('SafeAreaView'),
+    'expo-router': {useRouter: () => ({replace: record})},
+    'expo-web-browser': {maybeCompleteAuthSession() {}}, 'expo-auth-session': {},
+    '../../components': components('Button ProgressIndicator GoogleLogo AppleLogo'),
+    '../../store/onboardingStore': {useOnboardingStore: () => ({answers: {}})},
+    '../../store/authStore': {useAuthStore: () => ({
+      user: null, session: null, setUserPendingVerification: record,
+      setPendingEmailVerification: record, setSession: record,
+    })},
+    '../../lib/apiConfig': {API_URL:'https://fixture.invalid'}, '../../lib/api': {},
+    '../../theme': {colors,typography:{},spacing:{},borderRadius:{}},
+    '../../lib/verificationResend': {useVerificationResend: () => ({}), verificationSent: record},
+    '../../lib/atlasHandoff': {confirmationRedirect: () => undefined, sharePendingChart: record},
+    '../../lib/growthEvents': {trackJourney: record},
+    '../../lib/supabase': {supabase:{auth:{signUp:async () => ({
+      data:{user:{id:'masked',identities:[]},session:null},error:null,
+    })}}},
+  }).default;
+  t.mock.method(global, 'fetch', async () => ({ok:true,json:async()=>({exists:false})}));
+  act(() => root.render(React.createElement(Account)));
+  act(() => find('TextInput', p => p.placeholder === 'you@example.com').onChangeText('old@example.test'));
+  await act(() => find('Button', p => p.title === 'Continue').onPress());
+  find('Text', p => p.children === 'Already have an account? Sign in');
+  for (const placeholder of ['Create a password (min 8 characters)', 'Re-enter your password']) {
+    act(() => find('TextInput', p => p.placeholder === placeholder).onChangeText('fixture-only'));
+  }
+  await act(() => find('Button', p => p.title === 'Create Account').onPress());
+  assert.equal(find('TextInput', p => p.placeholder === 'Enter your password').value, '');
+  find('Text', p => String(p.children).includes('original method'));
+  assert.deepEqual(effects, []);
+});
