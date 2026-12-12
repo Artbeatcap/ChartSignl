@@ -1,0 +1,441 @@
+import assert from 'node:assert/strict';
+import '../../__tests__/setupEnv.ts';
+import { collectPosthog } from '../collect.js';
+import {
+  buildSignupConversions,
+  formatConversionRate,
+  type SignupMember,
+  type TimedUserEvent,
+} from '../conversions.js';
+import { classifySignupSegment } from '../exclusions.js';
+import { failedMetricNames, formatMetric, renderUsageReport } from '../render.js';
+import { runUsageReport, type UsageReportDeps } from '../run.js';
+import type { UsageReportStore } from '../store.js';
+import { POSTHOG_NOT_CONNECTED, type Metric, type UsageReportData } from '../types.js';
+import { usageWindow } from '../window.js';
+import { createUsageReportRoute } from '../../../routes/usageReport.js';
+
+let passed = 0;
+function test(name: string, fn: () => void | Promise<void>) {
+  return Promise.resolve()
+    .then(fn)
+    .then(() => {
+      passed += 1;
+      console.log(`  ✓ ${name}`);
+    });
+}
+
+function metric(value: number, prior?: number): Metric {
+  return prior === undefined ? { ok: true, value } : { ok: true, value, prior };
+}
+
+function emptyConversions(): UsageReportData['signupConversions'] {
+  return {
+    signups: metric(0, 0),
+    confirmed: metric(0, 0),
+    savedAtlas: metric(0, 0),
+    createdAlertAfterSave: metric(0, 0),
+    confirmedOfSignups: { ok: true, numerator: 0, denominator: 0 },
+    savedOfConfirmed: { ok: true, numerator: 0, denominator: 0 },
+    alertOfSaved: { ok: true, numerator: 0, denominator: 0 },
+  };
+}
+
+function sample(appAndWebsite: UsageReportData['appAndWebsite'] = {
+  connected: false,
+  note: POSTHOG_NOT_CONNECTED,
+}): UsageReportData {
+  return {
+    users: {
+      totalAccounts: metric(4, 3),
+      newSignups: metric(1, 0),
+      activeUsers: metric(2, 1),
+      returningUsers: metric(1),
+      proUsers: metric(0),
+    },
+    activity: {
+      analyses: metric(12, 8),
+      analysesPerActiveUser: metric(6, 4),
+      pushAndroid: metric(1),
+      pushIos: metric(0),
+      newsletterSubscribed: metric(3),
+      newsletterNew: metric(1, 0),
+      newsletterUnsubscribedOrBounced: metric(0, 0),
+    },
+    signupConversions: {
+      signups: metric(2, 2),
+      confirmed: metric(0, 0),
+      savedAtlas: metric(0, 0),
+      createdAlertAfterSave: metric(0, 0),
+      confirmedOfSignups: { ok: true, numerator: 0, denominator: 2 },
+      savedOfConfirmed: { ok: true, numerator: 0, denominator: 0 },
+      alertOfSaved: { ok: true, numerator: 0, denominator: 0 },
+    },
+    appAndWebsite,
+  };
+}
+
+const reportedWeek = usageWindow(new Date('2026-12-14T07:10:00-05:00'));
+
+function memoryStore(): UsageReportStore & { rows: Map<string, { status: string; error?: unknown }> } {
+  const rows = new Map<string, { status: string; error?: unknown }>();
+  return {
+    rows,
+    async claim(reportKey) {
+      if (rows.has(reportKey)) return 'exists';
+      rows.set(reportKey, { status: 'building' });
+      return 'created';
+    },
+    async update(reportKey, patch) {
+      const current = rows.get(reportKey) ?? { status: 'building' };
+      rows.set(reportKey, { ...current, status: patch.status, error: patch.error ?? undefined });
+    },
+  };
+}
+
+await test('a failed metric shows unavailable and the Data problems box, never 0', () => {
+  const data = sample();
+  data.users.activeUsers = { ok: false, error: 'query failed' };
+  const rendered = renderUsageReport(data, reportedWeek);
+  assert.match(rendered.html, /Data problems/);
+  assert.match(rendered.html, /unavailable — query failed/);
+  assert.match(rendered.text, /Data problems/);
+  const activeLine = rendered.text.split('\n').find((line) => line.startsWith('Active users:'));
+  assert.ok(activeLine, 'missing Active users line');
+  assert.match(activeLine, /unavailable — query failed/);
+  assert.doesNotMatch(activeLine, /0/);
+  assert.match(rendered.text, /Pro users: 0/);
+});
+
+await test('PostHog unset says not connected and is not a failed metric', async () => {
+  const saved = {
+    key: process.env.POSTHOG_PERSONAL_API_KEY,
+    project: process.env.POSTHOG_PROJECT_ID,
+    host: process.env.POSTHOG_HOST,
+  };
+  delete process.env.POSTHOG_PERSONAL_API_KEY;
+  delete process.env.POSTHOG_PROJECT_ID;
+  delete process.env.POSTHOG_HOST;
+  try {
+    const section = await collectPosthog(reportedWeek, process.env, async () => {
+      throw new Error('PostHog fetch should not run when the keys are unset');
+    });
+    assert.equal(section.connected, false);
+    const data = sample(section);
+    assert.deepEqual(failedMetricNames(data), []);
+    const rendered = renderUsageReport(data, reportedWeek);
+    assert.match(rendered.text, /PostHog not connected/);
+    assert.match(rendered.text, /not tracked yet/);
+    assert.doesNotMatch(rendered.text, /unavailable/);
+  } finally {
+    if (saved.key === undefined) delete process.env.POSTHOG_PERSONAL_API_KEY;
+    else process.env.POSTHOG_PERSONAL_API_KEY = saved.key;
+    if (saved.project === undefined) delete process.env.POSTHOG_PROJECT_ID;
+    else process.env.POSTHOG_PROJECT_ID = saved.project;
+    if (saved.host === undefined) delete process.env.POSTHOG_HOST;
+    else process.env.POSTHOG_HOST = saved.host;
+  }
+});
+
+await test('prior 0 renders as new, and counts under 20 have no percentage', () => {
+  assert.equal(formatMetric({ ok: true, value: 5, prior: 0 }), '5 (new)');
+  const small = formatMetric({ ok: true, value: 12, prior: 8 });
+  assert.equal(small, '12 (+4)');
+  assert.equal(small.includes('%'), false);
+  assert.equal(formatMetric({ ok: true, value: 30, prior: 20 }), '30 (+50%)');
+});
+
+await test('a second call for the same report_key is already_sent and sends nothing', async () => {
+  const store = memoryStore();
+  const sent: string[] = [];
+  process.env.CRON_SECRET = 'test-cron';
+  const route = createUsageReportRoute({
+    now: () => new Date('2026-12-14T07:10:00-05:00'),
+    collect: async () => sample(),
+    send: async () => {
+      sent.push('sent');
+      return { ok: true, statusCode: 202, messageId: 'msg-1' };
+    },
+    alert: async () => {},
+    store,
+    recipient: () => 'a@example.com',
+  });
+  const headers = { 'x-cron-secret': 'test-cron', 'content-type': 'application/json' };
+  const first = await route.request('/send', { method: 'POST', headers, body: '{}' });
+  assert.equal(first.status, 200);
+  const firstBody = (await first.json()) as { success?: boolean; messageId?: string };
+  assert.equal(firstBody.success, true);
+  assert.equal(firstBody.messageId, 'msg-1');
+  const second = await route.request('/send', { method: 'POST', headers, body: '{}' });
+  assert.equal(second.status, 200);
+  const secondBody = (await second.json()) as { skipped?: string };
+  assert.equal(secondBody.skipped, 'already_sent');
+  assert.equal(sent.length, 1);
+  assert.equal(store.rows.get('2026-W50')?.status, 'sent');
+});
+
+await test('a SendGrid non-202 sets status failed and the route is non-2xx', async () => {
+  const store = memoryStore();
+  process.env.CRON_SECRET = 'test-cron';
+  const route = createUsageReportRoute({
+    now: () => new Date('2026-12-14T07:10:00-05:00'),
+    collect: async () => sample(),
+    send: async () => ({ ok: false, statusCode: 403, error: 'SendGrid status 403' }),
+    alert: async () => {},
+    store,
+    recipient: () => 'a@example.com',
+  });
+  const response = await route.request('/send', {
+    method: 'POST',
+    headers: { 'x-cron-secret': 'test-cron', 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.ok(response.status < 200 || response.status >= 300);
+  const body = (await response.json()) as { success?: boolean; error?: string };
+  assert.equal(body.success, false);
+  assert.match(body.error ?? '', /403/);
+  assert.equal(store.rows.get('2026-W50')?.status, 'failed');
+});
+
+await test('Monday 2026-12-14 07:10 New York covers the previous Monday through that Monday', () => {
+  const window = usageWindow(new Date('2026-12-14T07:10:00-05:00'));
+  assert.equal(window.start.toISOString(), '2026-12-07T05:00:00.000Z');
+  assert.equal(window.end.toISOString(), '2026-12-14T05:00:00.000Z');
+  assert.equal(window.priorStart.toISOString(), '2026-11-30T05:00:00.000Z');
+  assert.equal(window.reportKey, '2026-W50');
+  assert.equal(window.mondayLabel, 'Dec 7');
+
+  const summer = usageWindow(new Date('2026-07-13T07:10:00-04:00'));
+  assert.equal(summer.end.toISOString(), '2026-07-13T04:00:00.000Z');
+  assert.equal(summer.start.toISOString(), '2026-07-06T04:00:00.000Z');
+});
+
+await test('zero signups render conversion rates as a dash, never 0%', () => {
+  const data = sample();
+  data.signupConversions = emptyConversions();
+  const rendered = renderUsageReport(data, reportedWeek);
+  assert.match(rendered.text, /Confirmed of signups: —/);
+  assert.match(rendered.text, /Saved analysis of confirmed: —/);
+  assert.match(rendered.text, /Alert after save of saved: —/);
+  assert.match(rendered.html, />—</);
+  assert.doesNotMatch(rendered.text, /Confirmed of signups: 0/);
+  assert.equal(formatConversionRate({ ok: true, numerator: 0, denominator: 0 }), '—');
+});
+
+await test('signup conversion text and html include counts with denominators', () => {
+  const data = sample();
+  data.signupConversions = {
+    signups: metric(4, 2),
+    confirmed: metric(2, 1),
+    savedAtlas: metric(1, 0),
+    createdAlertAfterSave: metric(1, 0),
+    confirmedOfSignups: { ok: true, numerator: 2, denominator: 4 },
+    savedOfConfirmed: { ok: true, numerator: 1, denominator: 2 },
+    alertOfSaved: { ok: true, numerator: 1, denominator: 1 },
+  };
+  const rendered = renderUsageReport(data, reportedWeek);
+  assert.match(rendered.text, /Signup conversions/);
+  assert.match(rendered.text, /Eligible signups: 4 \(\+2\)/);
+  assert.match(rendered.text, /Confirmed of signups: 2 \/ 4 \(50%\)/);
+  assert.match(rendered.text, /Saved analysis of confirmed: 1 \/ 2 \(50%\)/);
+  assert.match(rendered.text, /Alert after save of saved: 1 \/ 1 \(100%\)/);
+  assert.match(rendered.html, /Signup conversions/);
+  assert.match(rendered.html, /2 \/ 4 \(50%\)/);
+  assert.doesNotMatch(rendered.text, /@/);
+  assert.doesNotMatch(rendered.html, /example\.com|access_token|Bearer/i);
+});
+
+await test('+chartsignltest is controlled test; other plus-addresses stay eligible', () => {
+  assert.equal(
+    classifySignupSegment({ email: 'trader+chartsignltest@gmail.com' }),
+    'controlled test'
+  );
+  assert.equal(classifySignupSegment({ email: 'trader+alerts@gmail.com' }), 'eligible');
+  assert.equal(
+    classifySignupSegment({
+      email: 'exact@gmail.com',
+      exactExclusions: new Set(['exact@gmail.com']),
+    }),
+    'controlled test'
+  );
+  assert.equal(classifySignupSegment({ email: 'qa@chartsignl.com' }), 'other excluded');
+  assert.equal(classifySignupSegment({ email: 'test1@somewhere.com' }), 'other excluded');
+  assert.equal(classifySignupSegment({ email: 'friend@gmail.com', role: 'admin' }), 'other excluded');
+});
+
+await test('late confirmation, duplicates, multi-alert, and exclusions in cohort math', () => {
+  const members: SignupMember[] = [
+    {
+      id: 'elig-1',
+      createdAt: '2026-12-08T12:00:00.000Z',
+      confirmedAt: '2026-12-08T13:00:00.000Z',
+      email: 'a@gmail.com',
+    },
+    {
+      id: 'late',
+      createdAt: '2026-12-09T12:00:00.000Z',
+      confirmedAt: '2026-12-15T12:00:00.000Z',
+      email: 'b@gmail.com',
+    },
+    {
+      id: 'test-alias',
+      createdAt: '2026-12-10T12:00:00.000Z',
+      confirmedAt: '2026-12-10T13:00:00.000Z',
+      email: 'ops+chartsignltest@gmail.com',
+    },
+    {
+      id: 'excluded-exact',
+      createdAt: '2026-12-10T14:00:00.000Z',
+      confirmedAt: '2026-12-10T15:00:00.000Z',
+      email: 'control@gmail.com',
+    },
+    {
+      id: 'staff',
+      createdAt: '2026-12-11T12:00:00.000Z',
+      confirmedAt: '2026-12-11T13:00:00.000Z',
+      email: 'person@gmail.com',
+      role: 'staff',
+    },
+  ];
+  const saves: TimedUserEvent[] = [
+    { userId: 'elig-1', createdAt: '2026-12-08T14:00:00.000Z', entityId: 'analysis-1' },
+    { userId: 'elig-1', createdAt: '2026-12-08T14:00:00.000Z', entityId: 'analysis-1' },
+    { userId: 'test-alias', createdAt: '2026-12-10T16:00:00.000Z', entityId: 'analysis-2' },
+  ];
+  const alerts: TimedUserEvent[] = [
+    { userId: 'elig-1', createdAt: '2026-12-08T15:00:00.000Z', entityId: 'alert-1' },
+    { userId: 'elig-1', createdAt: '2026-12-08T16:00:00.000Z', entityId: 'alert-2' },
+    { userId: 'test-alias', createdAt: '2026-12-10T17:00:00.000Z', entityId: 'alert-3' },
+  ];
+  const conversions = buildSignupConversions(
+    members,
+    saves,
+    alerts,
+    reportedWeek,
+    new Set(['control@gmail.com'])
+  );
+  assert.equal(conversions.signups.ok && conversions.signups.value, 2);
+  assert.equal(conversions.confirmed.ok && conversions.confirmed.value, 1);
+  assert.equal(conversions.savedAtlas.ok && conversions.savedAtlas.value, 1);
+  assert.equal(
+    conversions.createdAlertAfterSave.ok && conversions.createdAlertAfterSave.value,
+    1
+  );
+  assert.deepEqual(conversions.confirmedOfSignups, { ok: true, numerator: 1, denominator: 2 });
+  assert.deepEqual(conversions.savedOfConfirmed, { ok: true, numerator: 1, denominator: 1 });
+  assert.deepEqual(conversions.alertOfSaved, { ok: true, numerator: 1, denominator: 1 });
+});
+
+await test('dry-run sample report keeps send guard and shows conversion section', async () => {
+  const store = memoryStore();
+  process.env.CRON_SECRET = 'test-cron';
+  const route = createUsageReportRoute({
+    now: () => new Date('2026-12-14T07:10:00-05:00'),
+    collect: async () => sample(),
+    send: async () => {
+      throw new Error('dry run must not send');
+    },
+    alert: async () => {},
+    store,
+    recipient: () => 'a@example.com',
+  });
+  const response = await route.request('/send', {
+    method: 'POST',
+    headers: { 'x-cron-secret': 'test-cron', 'content-type': 'application/json' },
+    body: JSON.stringify({ dryRun: true }),
+  });
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    success?: boolean;
+    text?: string;
+    subject?: string;
+  };
+  assert.equal(body.success, true);
+  assert.match(body.subject ?? '', /week of Dec 7/);
+  assert.match(body.text ?? '', /Signup conversions/);
+  assert.match(body.text ?? '', /Eligible signups/);
+  assert.equal(store.rows.size, 0);
+});
+
+await test('a preview leaves the normal send available exactly once', async () => {
+  const store = memoryStore();
+  let sends = 0;
+  const deps: UsageReportDeps = {
+    store,
+    now: () => new Date('2026-12-14T07:10:00-05:00'),
+    collect: async () => sample(),
+    send: async () => {
+      sends++;
+      return { ok: true, statusCode: 202 };
+    },
+    recipient: () => 'a@example.com',
+    alert: async () => {},
+  };
+  const preview = await runUsageReport({ dryRun: true }, deps);
+  assert.equal(preview.httpStatus, 200);
+  assert.match(preview.body.text ?? '', /Confirmed by week end: 0 \(0\)/);
+  assert.doesNotMatch(preview.body.html ?? '', /\b0 \(new\)/);
+  assert.equal(sends, 0);
+  assert.equal(store.rows.size, 0);
+  const normal = await runUsageReport({}, deps);
+  assert.equal(normal.body.success, true);
+  assert.equal(normal.body.skipped, undefined);
+  assert.equal(store.rows.get('2026-W50')?.status, 'sent');
+  assert.equal((await runUsageReport({}, deps)).body.skipped, 'already_sent');
+  assert.equal(sends, 1);
+});
+
+await test('normal, forced and failed previews never touch the store, recipient or mail', async () => {
+  const calls: string[] = [];
+  const forbidden = (name: string): never => {
+    calls.push(name);
+    throw new Error('unexpected: ' + name);
+  };
+  const deps: UsageReportDeps = {
+    now: () => new Date('2026-12-14T07:10:00-05:00'),
+    store: {
+      claim: async () => forbidden('claim'),
+      update: async () => forbidden('update'),
+    },
+    collect: async () => {
+      const data = sample();
+      data.users.activeUsers = { ok: false, error: 'fixture' };
+      return data;
+    },
+    recipient: () => forbidden('recipient'),
+    send: async () => forbidden('send'),
+    alert: async () => forbidden('alert'),
+  };
+  for (const force of [false, true]) {
+    const preview = await runUsageReport({ dryRun: true, force }, deps);
+    assert.equal(preview.httpStatus, 200);
+    assert.equal(preview.body.failedMetrics.length, 1);
+    assert.match(preview.body.text ?? '', /unavailable/);
+    const failure = await runUsageReport({ dryRun: true, force }, {
+      ...deps,
+      collect: async () => { throw new Error('fixture collection failed'); },
+    });
+    assert.equal(failure.httpStatus, 500);
+    assert.equal(failure.body.error, 'fixture collection failed');
+  }
+  assert.deepEqual(calls, []);
+});
+
+await test('claim failure cannot mark a previously sent report failed', async () => {
+  const store = memoryStore();
+  store.rows.set('2026-W50', { status: 'sent' });
+  store.claim = async () => { throw new Error('fixture claim failed'); };
+  const result = await runUsageReport({}, {
+    now: () => new Date('2026-12-14T07:10:00-05:00'),
+    store,
+    collect: async () => sample(),
+    recipient: () => null,
+    send: async () => { throw new Error('unexpected send'); },
+    alert: async () => {},
+  });
+  assert.equal(result.httpStatus, 500);
+  assert.deepEqual(store.rows.get('2026-W50'), { status: 'sent' });
+});
+
+
+console.log(`usageReport tests: ${passed} passed`);

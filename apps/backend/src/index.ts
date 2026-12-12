@@ -36,6 +36,8 @@ console.log(`  SUPABASE_URL: ${process.env.SUPABASE_URL ? '✓ Set' : '✗ Missi
 console.log(`  OPENAI_API_KEY: ${process.env.OPENAI_API_KEY ? '✓ Set' : '✗ Missing'}`);
 console.log(`  SMTP (deletion emails): ${process.env.SMTP_HOST && process.env.SMTP_USER ? '✓ Set' : '✗ Optional'}`);
 console.log(`  CRON_SECRET (push price checks): ${process.env.CRON_SECRET ? '✓ Set' : '✗ Missing (n8n /check-prices will fail)'}`);
+console.log(`  USAGE REPORT EMAIL: ${process.env.USAGE_REPORT_EMAIL?.trim() || process.env.ADMIN_ALERT_EMAIL?.trim() ? '✓ Set' : '✗ Missing (weekly usage report has no recipient)'}`);
+console.log(`  POSTHOG (usage report): ${process.env.POSTHOG_PERSONAL_API_KEY && process.env.POSTHOG_PROJECT_ID && process.env.POSTHOG_HOST ? '✓ Set' : 'off (app opens and website visits not tracked)'}`);
 console.log(`  SENDGRID_API_KEY (briefs + newsletter): ${process.env.SENDGRID_API_KEY ? '✓ Set' : '✗ Missing (brief/newsletter send will fail)'}`);
 console.log(`  SENDGRID_WEBHOOK_PUBLIC_KEY: ${process.env.SENDGRID_WEBHOOK_PUBLIC_KEY ? '✓ Set' : '✗ Missing (newsletter webhook will reject)'}`);
 console.log(`  NEWSLETTER_API_SECRET: ${process.env.NEWSLETTER_API_SECRET ? '✓ Set' : '✗ Missing (POST /api/newsletter/send will fail)'}`);
@@ -66,6 +68,7 @@ import { startResolverSchedule } from './lib/resolverSchedule.js';
 import { startCalendarSchedule } from './lib/calendarSchedule.js';
 import { startBriefQaSchedule } from './lib/briefQaLive.js';
 import { briefQaAdminRoute, referenceNotesRoute } from './routes/briefQaAdmin.js';
+import usageReportRoute from './routes/usageReport.js';
 
 const app = new Hono();
 
@@ -145,6 +148,7 @@ app.route('/api/internal/reference-notes', referenceNotesRoute);
 app.route('/api/internal/brief-qa', briefQaAdminRoute);
 app.route('/api/daily-brief', publicDailyBriefRoute);
 app.route('/api/newsletter', newsletterRoute);
+app.route('/api/internal/usage-report', usageReportRoute);
 
 // 404 handler
 app.notFound((c) => {

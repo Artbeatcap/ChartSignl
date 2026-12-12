@@ -1,0 +1,167 @@
+[
+  {
+    "id": "WeeklyUsageRep01",
+    "name": "Weekly Usage Report",
+    "active": false,
+    "settings": {
+      "executionOrder": "v1",
+      "timezone": "America/New_York"
+    },
+    "nodes": [
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "cronExpression",
+                "expression": "10 7 * * 1"
+              }
+            ]
+          }
+        },
+        "id": "a1b2c3d4-1111-4111-8111-111111111111",
+        "name": "Schedule Trigger",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.3,
+        "position": [0, 0]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "http://chartsignl-api:4000/api/internal/usage-report/send",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "options": {
+            "response": {
+              "response": {
+                "fullResponse": true,
+                "neverError": true
+              }
+            }
+          }
+        },
+        "id": "a1b2c3d4-2222-4222-8222-222222222222",
+        "name": "HTTP Request",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.4,
+        "position": [280, 0],
+        "credentials": {
+          "httpHeaderAuth": {
+            "id": "Lu19Zq12hADqCQO0",
+            "name": "ChartSignl Cron Secret"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "jsCode": "const item = $input.first().json;\nlet statusCode = Number(item.statusCode || 0);\nlet payload = item.body !== undefined ? item.body : item;\nif (typeof payload === 'string') {\n  try { payload = JSON.parse(payload); } catch (err) {\n    payload = { success: false, error: String(payload).slice(0, 300) };\n  }\n}\nif (!payload || typeof payload !== 'object') {\n  payload = { success: false, error: 'no response body' };\n}\nconst skipped = payload.skipped === 'already_sent';\nconst failedMetrics = Array.isArray(payload.failedMetrics) ? payload.failedMetrics : [];\nconst not2xx = !(statusCode >= 200 && statusCode < 300);\nconst successNotTrue = payload.success !== true;\nconst shouldAlert = !skipped && (not2xx || successNotTrue || failedMetrics.length > 0);\nconst reportKey = payload.reportKey || 'unknown';\nlet detail = payload.error || ('HTTP ' + (statusCode || 'no response'));\nif (failedMetrics.length) detail = 'failed metrics: ' + failedMetrics.join(', ');\nif (!statusCode && item.error) {\n  const message = item.error.message || item.error;\n  detail = String(message).slice(0, 300);\n}\nconst text = 'Weekly usage report ' + reportKey + ': ' + detail;\nreturn [{ json: { shouldAlert, text, statusCode, skipped: payload.skipped || null, success: payload.success === true, failedMetrics } }];"
+        },
+        "id": "a1b2c3d4-3333-4333-8333-333333333333",
+        "name": "Classify result",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [560, 0]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 3
+            },
+            "conditions": [
+              {
+                "id": "usage-should-alert",
+                "leftValue": "={{ $json.shouldAlert }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "a1b2c3d4-4444-4444-8444-444444444444",
+        "name": "If",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.3,
+        "position": [840, 0]
+      },
+      {
+        "parameters": {
+          "select": "channel",
+          "channelId": {
+            "__rl": true,
+            "value": "#chartsignl-weeklybrief",
+            "mode": "name"
+          },
+          "text": "={{ $json.text }}",
+          "otherOptions": {}
+        },
+        "id": "a1b2c3d4-5555-4555-8555-555555555555",
+        "name": "Send a message",
+        "type": "n8n-nodes-base.slack",
+        "typeVersion": 2.4,
+        "position": [1120, 0],
+        "credentials": {
+          "slackApi": {
+            "id": "NCRTz9O0zD0V49zF",
+            "name": "Slack account"
+          }
+        }
+      }
+    ],
+    "connections": {
+      "Schedule Trigger": {
+        "main": [
+          [
+            {
+              "node": "HTTP Request",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "HTTP Request": {
+        "main": [
+          [
+            {
+              "node": "Classify result",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Classify result": {
+        "main": [
+          [
+            {
+              "node": "If",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "If": {
+        "main": [
+          [
+            {
+              "node": "Send a message",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    }
+  }
+]
