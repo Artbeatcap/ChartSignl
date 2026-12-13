@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ChartSignl — Verify email previews</title>
+  <style>
+    :root {
+      --bg: #fafaf9;
+      --primary: #14b8a6;
+      --primary-700: #0f766e;
+      --primary-50: #f0fdfa;
+      --amber-50: #fffbeb;
+      --amber-200: #fde68a;
+      --amber-800: #92400e;
+      --neutral-50: #fafaf9;
+      --neutral-200: #e7e5e4;
+      --neutral-300: #d6d3d1;
+      --neutral-600: #57534e;
+      --neutral-700: #44403c;
+      --neutral-900: #1c1917;
+      --white: #fff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #e7e5e4;
+      color: var(--neutral-900);
+      padding: 24px;
+    }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    .meta { color: var(--neutral-600); margin-bottom: 16px; font-size: 14px; }
+    .toolbar { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
+    .toolbar button {
+      border: 1px solid var(--neutral-300); background: var(--white); border-radius: 8px;
+      padding: 8px 12px; cursor: pointer; font-weight: 600;
+    }
+    .toolbar button[aria-pressed="true"] { border-color: var(--primary); color: var(--primary-700); }
+    .frames { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+    figure { margin: 0; }
+    figcaption { font-size: 13px; color: var(--neutral-600); margin-bottom: 8px; }
+    .device {
+      background: var(--bg);
+      border: 1px solid var(--neutral-300);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .desktop { width: 420px; min-height: 640px; }
+    .mobile { width: 360px; min-height: 720px; }
+    .screen { padding: 28px 24px 40px; max-width: 480px; margin: 0 auto; }
+    .icon {
+      width: 72px; height: 72px; border-radius: 36px;
+      background: var(--primary-50); margin: 0 auto 12px;
+      display: grid; place-items: center; color: var(--primary-700); font-size: 28px;
+    }
+    .brand { text-align: center; color: var(--primary-700); font-weight: 600; margin-bottom: 4px; }
+    .title { text-align: center; font-size: 24px; margin: 0 0 8px; }
+    .body { text-align: center; color: var(--neutral-600); line-height: 1.45; margin-bottom: 20px; }
+    .email { color: var(--primary-700); font-weight: 600; }
+    .card {
+      background: var(--neutral-50); border: 1px solid var(--neutral-200);
+      border-radius: 12px; padding: 14px; margin-bottom: 12px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 14px; }
+    .card p { margin: 0 0 6px; font-size: 13px; color: var(--neutral-600); line-height: 1.4; }
+    .tip {
+      display: flex; gap: 8px; background: var(--amber-50); border: 1px solid var(--amber-200);
+      border-radius: 12px; padding: 12px; margin-bottom: 16px; font-size: 13px; color: var(--amber-800);
+      line-height: 1.4;
+    }
+    .resend { text-align: center; color: var(--primary); font-weight: 600; margin: 12px 0; font-size: 15px; }
+    .btn {
+      display: block; width: 100%; text-align: center; background: var(--primary); color: var(--white);
+      border: 0; border-radius: 12px; padding: 14px; font-weight: 600; margin-bottom: 12px;
+    }
+    .link { text-align: center; color: var(--primary); margin: 10px 0; font-size: 15px; font-weight: 500; }
+    .ghost {
+      text-align: center; border: 1px solid var(--neutral-300); border-radius: 12px;
+      padding: 14px; color: var(--neutral-700); font-weight: 500; margin-top: 12px;
+    }
+    .otp {
+      margin: 8px 0 16px; padding: 12px; border: 1px solid var(--neutral-200); border-radius: 12px;
+    }
+    .otp input {
+      width: 100%; text-align: center; letter-spacing: 6px; font-size: 22px; font-weight: 600;
+      padding: 12px; border-radius: 10px; border: 1px solid var(--neutral-300); margin: 8px 0 12px;
+    }
+    .otp-note {
+      margin-top: 20px; padding: 12px; border: 1px dashed var(--neutral-300); border-radius: 12px;
+      font-size: 12px; color: var(--neutral-600); line-height: 1.4;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Verify email — desktop &amp; mobile preview</h1>
+  <p class="meta">
+    Static mock of <code>/(onboarding)/verify-email</code>. Toggle OTP to match
+    <code>EXPO_PUBLIC_ENABLE_EMAIL_OTP</code>. Email/password signup hierarchy is unchanged elsewhere.
+  </p>
+  <div class="toolbar" role="group" aria-label="OTP preview mode">
+    <button type="button" id="otp-off" aria-pressed="true">OTP disabled (Stage 1)</button>
+    <button type="button" id="otp-on" aria-pressed="false">OTP enabled (Stage 2 preview)</button>
+  </div>
+  <div class="frames">
+    <figure>
+      <figcaption>Desktop / web (~420px content column)</figcaption>
+      <div class="device desktop"><div class="screen" data-preview="desktop"></div></div>
+    </figure>
+    <figure>
+      <figcaption>Mobile viewport (360×720)</figcaption>
+      <div class="device mobile"><div class="screen" data-preview="mobile"></div></div>
+    </figure>
+  </div>
+  <script>
+    function markup(otpEnabled) {
+      return `
+      <div class="icon">✉</div>
+      <div class="brand">ChartSignl</div>
+      <h2 class="title">Check your email</h2>
+      <p class="body">We sent a verification link to<br /><span class="email">trader@example.com</span></p>
+      <div class="card">
+        <h3>How to verify</h3>
+        <p>1. Open the ChartSignl email on this device or another.</p>
+        <p>2. Tap the confirmation link to finish signup.</p>
+        <p>3. Return here — or sign in if you verified elsewhere.</p>
+      </div>
+      <div class="tip">No email yet? Check Spam, Junk, and Promotions. Add support@chartsignl.com to your contacts, then resend.</div>
+      <div class="resend">Resend available in 47s</div>
+      <div class="otp ${otpEnabled ? '' : 'hidden'}" data-otp-block>
+        <h3>Or enter your 8-digit code</h3>
+        <p style="font-size:13px;color:var(--neutral-600);margin:0;">Use the code from your email if you prefer not to open the link.</p>
+        <input value="12345678" maxlength="8" aria-label="8-digit verification code" readonly />
+        <button class="btn" type="button">Verify code</button>
+      </div>
+      <button class="btn" type="button">I've verified</button>
+      <div class="link">Verified on another device? Sign in</div>
+      <div class="link">Wrong email? Change it</div>
+      <div class="ghost">Continue to app</div>
+      <div class="otp-note">${otpEnabled
+        ? 'OTP UI preview only. Production stays gated until the branded Confirm Signup template append is approved.'
+        : '8-digit code entry stays hidden until EXPO_PUBLIC_ENABLE_EMAIL_OTP=true and the matching email template is live.'}</div>
+    `;
+    }
+    function render(otpEnabled) {
+      document.querySelectorAll('[data-preview]').forEach(node => { node.innerHTML = markup(otpEnabled); });
+      document.getElementById('otp-off').setAttribute('aria-pressed', String(!otpEnabled));
+      document.getElementById('otp-on').setAttribute('aria-pressed', String(otpEnabled));
+      document.body.dataset.otp = otpEnabled ? 'on' : 'off';
+    }
+    document.getElementById('otp-off').onclick = () => render(false);
+    document.getElementById('otp-on').onclick = () => render(true);
+    render(false);
+  </script>
+</body>
+</html>

@@ -222,6 +222,7 @@ export default function AccountScreen() {
     try {
       if (!(await resendVerification(email))) return;
       setError(null);
+      trackJourney('verification_resend');
       if (Platform.OS === 'web') {
         window.alert('Verification email sent! Please check your inbox and click the link to verify your account.');
       } else {
@@ -268,7 +269,7 @@ export default function AccountScreen() {
 
     try {
       const { data, error: signUpError } = await supabase.auth.signUp({
-        options: Platform.OS === 'web' ? confirmationRedirect() : undefined,
+        options: confirmationRedirect(),
         email: email.trim().toLowerCase(),
         password,
       });
@@ -290,10 +291,10 @@ export default function AccountScreen() {
         const needsEmailVerification = !data.user.email_confirmed_at;
         
         if (needsEmailVerification) {
-          if (Platform.OS === 'web') verificationSent(data.user.email || email);
+          verificationSent(data.user.email || email);
           if (Platform.OS === 'web' && !data.session) sharePendingChart(data.user.id);
           setPendingEmailVerification(true);
-          if (Platform.OS === 'web') trackJourney('verification_pending');
+          trackJourney('verification_pending');
         }
 
         // Pending email signups have no access token.
@@ -312,16 +313,18 @@ export default function AccountScreen() {
           setUserPendingVerification(data.user);
         }
 
-        // The web verification modal already explains the next step and supports resend.
-        const message = needsEmailVerification
-          ? 'Welcome to ChartSignl! Please check your email to verify your account.'
-          : 'Welcome to ChartSignl! Your account has been created successfully.';
+        // Verification UX lives on verify-email; confirmed users go straight to the app.
+        if (needsEmailVerification) {
+          router.replace('/(onboarding)/verify-email');
+          return;
+        }
+        const message = 'Welcome to ChartSignl! Your account has been created successfully.';
         if (Platform.OS === 'web' && typeof window !== 'undefined') {
-          if (!needsEmailVerification) window.alert(message);
+          window.alert(message);
           router.replace('/(tabs)/analyze');
         } else {
           Alert.alert(
-            'Account Created! 🎉',
+            'Account Created',
             message,
             [
               {

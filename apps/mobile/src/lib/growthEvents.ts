@@ -1,7 +1,23 @@
 // No SDK or network request on startup. A consented host can attach PostHog.
-// Keep attribution at the campaign level. Never include URLs, user IDs or free text.
-type EventName = 'chart_open' | 'guest_complete' | 'guest_error' | 'account_click'
-  | 'verification_pending' | 'chart_restored' | 'session_return' | 'atlas_complete' | 'atlas_error';
+// Keep attribution at the campaign level. Never include emails, tokens, OTP codes,
+// URLs, user IDs or free text.
+type EventName =
+  | 'chart_open'
+  | 'guest_complete'
+  | 'guest_error'
+  | 'account_click'
+  | 'verification_pending'
+  | 'verification_screen_view'
+  | 'verification_resend'
+  | 'verification_success'
+  | 'verification_link_expired'
+  | 'verification_continue_app'
+  | 'verification_change_email'
+  | 'otp_submit'
+  | 'chart_restored'
+  | 'session_return'
+  | 'atlas_complete'
+  | 'atlas_error';
 type Sink = {
   has_opted_in_capturing?: () => boolean;
   capture: (name: string, props: Record<string, string>) => void;
@@ -19,6 +35,25 @@ function valid(tags: Record<string, string>) {
 
 export function clearCampaign() {
   try { window.sessionStorage.removeItem(key); } catch { /* storage is optional */ }
+}
+
+const successOnceKey = 'cs:verification-success:v1';
+
+/** Emit verification_success at most once per browser tab session. */
+export function trackVerificationSuccessOnce() {
+  if (typeof window !== 'undefined') {
+    try {
+      if (window.sessionStorage.getItem(successOnceKey) === '1') return false;
+      window.sessionStorage.setItem(successOnceKey, '1');
+    } catch { /* sessionStorage optional */ }
+  }
+  trackJourney('verification_success');
+  return true;
+}
+
+export function clearVerificationSuccessOnce() {
+  if (typeof window === 'undefined') return;
+  try { window.sessionStorage.removeItem(successOnceKey); } catch { /* optional */ }
 }
 
 export function trackJourney(name: EventName) {

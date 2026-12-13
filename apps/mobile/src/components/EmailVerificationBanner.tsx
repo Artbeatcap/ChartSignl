@@ -1,7 +1,9 @@
 import { resendVerification, useVerificationResend } from '../lib/verificationResend';
+import { trackJourney } from '../lib/growthEvents';
 import { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Modal, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import { colors, typography, spacing, borderRadius } from '../theme';
 import { useAuthStore } from '../store/authStore';
 
@@ -18,6 +20,7 @@ export function EmailVerificationBanner({
   onSignIn,
   onDismiss
 }: EmailVerificationBannerProps) {
+  const router = useRouter();
   const { user, session, isEmailVerified, checkEmailVerification, refreshSession } = useAuthStore();
   const { resendCooldown, isResending } = useVerificationResend(user?.email);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -49,7 +52,10 @@ export function EmailVerificationBanner({
   const handleResendEmail = async () => {
     if (!user.email) return;
     try {
-      if (await resendVerification(user.email)) setShowSuccess(true);
+      if (await resendVerification(user.email)) {
+        setShowSuccess(true);
+        trackJourney('verification_resend');
+      }
     } catch (error) {
       console.error('Failed to resend verification email:', error);
       
@@ -116,7 +122,8 @@ export function EmailVerificationBanner({
             </Text>
             
             <Text style={styles.modalSubtext}>
-              Open the link to unlock your free Atlas runs. Check spam if it hasn’t arrived, or request another link here.
+              Open the link to unlock your free Atlas runs. Check Spam, Junk, and Promotions if it
+              has not arrived, then resend below.
             </Text>
 
             {showSuccess ? (
@@ -145,6 +152,16 @@ export function EmailVerificationBanner({
               </TouchableOpacity>
             )}
 
+            <TouchableOpacity
+              testID="verification-modal-help"
+              style={styles.resendButton}
+              onPress={() => {
+                handleDismiss();
+                router.push('/(onboarding)/verify-email');
+              }}
+            >
+              <Text style={styles.resendText}>Verification help</Text>
+            </TouchableOpacity>
             {onSignIn && (
               <TouchableOpacity testID="verification-modal-sign-in" style={styles.dismissButton} onPress={onSignIn}>
                 <Text style={styles.refreshText}>Verified on another device? Sign in</Text>

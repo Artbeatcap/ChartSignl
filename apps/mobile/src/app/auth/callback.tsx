@@ -1,5 +1,5 @@
 import { clearHandoff, onboardingFields } from '../../lib/atlasHandoff';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -8,151 +8,154 @@ import { supabase } from '../../lib/supabase';
 import { getCurrentUser, updateProfile } from '../../lib/api';
 import { useOnboardingStore } from '../../store/onboardingStore';
 import { useAuthStore } from '../../store/authStore';
+import { trackJourney, trackVerificationSuccessOnce } from '../../lib/growthEvents';
+import { loadPendingVerification } from '../../lib/pendingVerification';
+import { hydrateResendCooldown, resendVerification, useVerificationResend } from '../../lib/verificationResend';
+import {
+  CallbackType,
+  ClassifiedCallbackError,
+  classifyCallbackError,
+  classifyMissingSession,
+} from '../../lib/callbackErrors';
 import { colors, typography, spacing } from '../../theme';
 import { Button } from '../../components';
 
 /**
  * Auth Callback Handler
- * 
- * This screen handles OAuth redirects and email verification callbacks.
- * It extracts tokens from the URL, completes the Supabase session, and navigates
- * to the appropriate screen.
- * 
- * Handles:
- * - OAuth callbacks (Google, Apple sign-in)
- * - Email verification links
- * - Password reset links
+ *
+ * Handles OAuth redirects, email verification, and password reset callbacks.
+ * AuthGate must not redirect away from this screen until processing finishes.
  */
 export default function AuthCallbackScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
   const { answers } = useOnboardingStore();
-  const { setSession, checkEmailVerification, refreshSession } = useAuthStore();
+  const { setSession } = useAuthStore();
   const [status, setStatus] = useState<'processing' | 'success' | 'error'>('processing');
   const [message, setMessage] = useState('Processing...');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [classified, setClassified] = useState<ClassifiedCallbackError | null>(null);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [resendNote, setResendNote] = useState<string | null>(null);
+  const { resendCooldown, isResending } = useVerificationResend(pendingEmail ?? '');
+  const handledRef = useRef(false);
 
   useEffect(() => {
     let subscription: ReturnType<typeof Linking.addEventListener> | null = null;
-    
-    const parseTokensFromUrl = (url: string): {
-        accessToken: string | null;
-        refreshToken: string | null;
-        type: string | null;
-        code: string | null;
-        error: string | null;
-        errorDescription: string | null;
-      } => {
-        const hashStart = url.indexOf('#');
-        const queryStart = url.indexOf('?');
-        const hashPart = hashStart >= 0 ? url.slice(hashStart + 1) : '';
-        const queryPart = queryStart >= 0 && (hashStart < 0 || queryStart < hashStart) ? url.slice(queryStart + 1).split('#')[0] : '';
-        const hashParams = hashPart ? new URLSearchParams(hashPart) : null;
-        const queryParams = queryPart ? new URLSearchParams(queryPart) : null;
-        return {
-          accessToken: hashParams?.get('access_token') || queryParams?.get('access_token') || null,
-          refreshToken: hashParams?.get('refresh_token') || queryParams?.get('refresh_token') || null,
-          type: hashParams?.get('type') || queryParams?.get('type') || null,
-          code: queryParams?.get('code') || hashParams?.get('code') || null,
-          error: queryParams?.get('error') || hashParams?.get('error') || null,
-          errorDescription: queryParams?.get('error_description') || hashParams?.get('error_description') || null,
-        };
+
+    const parseTokensFromUrl = (url: string) => {
+      const hashStart = url.indexOf('#');
+      const queryStart = url.indexOf('?');
+      const hashPart = hashStart >= 0 ? url.slice(hashStart + 1) : '';
+      const queryPart =
+        queryStart >= 0 && (hashStart < 0 || queryStart < hashStart)
+          ? url.slice(queryStart + 1).split('#')[0]
+          : '';
+      const hashParams = hashPart ? new URLSearchParams(hashPart) : null;
+      const queryParams = queryPart ? new URLSearchParams(queryPart) : null;
+      return {
+        accessToken: hashParams?.get('access_token') || queryParams?.get('access_token') || null,
+        refreshToken: hashParams?.get('refresh_token') || queryParams?.get('refresh_token') || null,
+        type: hashParams?.get('type') || queryParams?.get('type') || null,
+        code: queryParams?.get('code') || hashParams?.get('code') || null,
+        error: queryParams?.get('error') || hashParams?.get('error') || null,
+        errorDescription:
+          queryParams?.get('error_description') || hashParams?.get('error_description') || null,
       };
+    };
+
+    const inferType = (
+      type: string | null,
+      accessToken: string | null,
+      authCode: string | null
+    ): CallbackType => {
+      if (type === 'signup' || type === 'email_change') return 'email_verification';
+      if (type === 'recovery') return 'recovery';
+      if (accessToken || authCode) return 'oauth';
+      return 'unknown';
+    };
+
+    const fail = async (error: unknown, callbackType: CallbackType) => {
+      const result = classifyCallbackError(error, callbackType);
+      if (result.kind === 'verification_expired') {
+        trackJourney('verification_link_expired');
+      }
+      if (result.showVerificationRecovery) {
+        const pending = await loadPendingVerification();
+        if (pending?.email) {
+          setPendingEmail(pending.email);
+          await hydrateResendCooldown(pending.email);
+        }
+      }
+      setClassified(result);
+      setStatus('error');
+    };
 
     const handleCallback = async (deepLinkUrl?: string) => {
+      if (handledRef.current) return;
+      handledRef.current = true;
+      let callbackType: CallbackType = 'unknown';
       try {
-        // Detect callback type and get tokens (detectSessionInUrl is false, so we set session ourselves)
-        let callbackType: 'oauth' | 'email_verification' | 'recovery' | 'unknown' = 'unknown';
         let accessToken: string | null = null;
         let refreshToken: string | null = null;
         let authCode: string | null = null;
+        let providerError: string | null = null;
+        let providerErrorDescription: string | null = null;
 
-        // Prefer URL from deep link event (mobile) or current page (web)
+        const applyParsed = (parsed: ReturnType<typeof parseTokensFromUrl>) => {
+          accessToken = parsed.accessToken;
+          refreshToken = parsed.refreshToken;
+          authCode = parsed.code;
+          providerError = parsed.error;
+          providerErrorDescription = parsed.errorDescription;
+          callbackType = inferType(parsed.type, accessToken, authCode);
+          if (callbackType === 'email_verification') setMessage('Verifying your email...');
+          else if (callbackType === 'recovery') setMessage('Processing password reset...');
+          else if (callbackType === 'oauth') setMessage('Completing sign in...');
+        };
+
         if (Platform.OS === 'web' && typeof window !== 'undefined') {
-          const parsed = parseTokensFromUrl(window.location.href);
-          accessToken = parsed.accessToken;
-          refreshToken = parsed.refreshToken;
-          authCode = parsed.code;
-          if (parsed.error) {
-            throw new Error(
-              parsed.errorDescription
-                ? decodeURIComponent(parsed.errorDescription.replace(/\+/g, ' '))
-                : parsed.error
-            );
-          }
-          const type = parsed.type;
-          if (type === 'signup' || type === 'email_change') {
-            callbackType = 'email_verification';
-            setMessage('Verifying your email...');
-          } else if (type === 'recovery') {
-            callbackType = 'recovery';
-            setMessage('Processing password reset...');
-          } else if (accessToken || authCode) {
-            callbackType = 'oauth';
-            setMessage('Completing sign in...');
-          }
+          applyParsed(parseTokensFromUrl(window.location.href));
         } else if (deepLinkUrl) {
-          const parsed = parseTokensFromUrl(deepLinkUrl);
-          accessToken = parsed.accessToken;
-          refreshToken = parsed.refreshToken;
-          authCode = parsed.code;
-          if (parsed.error) {
-            throw new Error(
-              parsed.errorDescription
-                ? decodeURIComponent(parsed.errorDescription.replace(/\+/g, ' '))
-                : parsed.error
-            );
-          }
-          const type = parsed.type;
-          if (type === 'recovery') callbackType = 'recovery';
-          else if (type === 'signup' || type === 'email_change') callbackType = 'email_verification';
-          else if (accessToken || authCode) callbackType = 'oauth';
-          if (callbackType === 'oauth') setMessage('Completing sign in...');
+          applyParsed(parseTokensFromUrl(deepLinkUrl));
         } else {
           const url = await Linking.getInitialURL();
-          if (url) {
-            const parsed = parseTokensFromUrl(url);
-            accessToken = parsed.accessToken;
-            refreshToken = parsed.refreshToken;
-            authCode = parsed.code;
-            if (parsed.error) {
-              throw new Error(
-                parsed.errorDescription
-                  ? decodeURIComponent(parsed.errorDescription.replace(/\+/g, ' '))
-                  : parsed.error
-              );
-            }
-            const type = parsed.type;
-            if (type === 'recovery') callbackType = 'recovery';
-            else if (type === 'signup' || type === 'email_change') callbackType = 'email_verification';
-            else if (accessToken || authCode) callbackType = 'oauth';
-            if (callbackType === 'oauth') setMessage('Completing sign in...');
-          }
+          if (url) applyParsed(parseTokensFromUrl(url));
         }
 
         // Fallback: route params (Expo may pass tokens)
-        if (!accessToken && params) {
+        if (!accessToken && !authCode && params) {
           accessToken = (params.access_token as string) ?? null;
           refreshToken = (params.refresh_token as string) ?? null;
-          authCode = authCode || (params.code as string) || null;
+          authCode = (params.code as string) || null;
+          if (!providerError) {
+            providerError = (params.error as string) || null;
+            providerErrorDescription = (params.error_description as string) || null;
+          }
           const type = params.type as string;
-          if (type === 'recovery') callbackType = 'recovery';
-          else if (type === 'signup' || type === 'email_change') callbackType = 'email_verification';
-          else if (accessToken || authCode) callbackType = 'oauth';
+          if (callbackType === 'unknown') {
+            callbackType = inferType(type, accessToken, authCode);
+          }
         }
 
-        if (callbackType === 'oauth') setMessage('Completing sign in...');
+        if (providerError) {
+          const detail = providerErrorDescription
+            ? decodeURIComponent(providerErrorDescription.replace(/\+/g, ' '))
+            : providerError;
+          await fail(detail, callbackType === 'unknown' ? 'oauth' : callbackType);
+          return;
+        }
 
         if (Platform.OS === 'web' && callbackType === 'recovery') clearHandoff();
+
         if (authCode && !accessToken) {
           const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(authCode);
           if (exchangeError) {
             console.error('Callback exchangeCodeForSession error:', exchangeError);
-            throw exchangeError;
+            await fail(exchangeError, callbackType);
+            return;
           }
         }
 
-        // Set session from URL tokens (required when detectSessionInUrl is false)
         if (accessToken) {
           const { error: sessionError } = await supabase.auth.setSession({
             access_token: accessToken,
@@ -160,60 +163,49 @@ export default function AuthCallbackScreen() {
           });
           if (sessionError) {
             console.error('Callback setSession error:', sessionError);
-            throw sessionError;
+            await fail(sessionError, callbackType);
+            return;
           }
         }
 
-        // Brief wait for storage to persist
         await new Promise(resolve => setTimeout(resolve, 300));
 
-        // Get the session (now set from URL tokens)
         const { data: { session }, error } = await supabase.auth.getSession();
-        
         if (error) {
           console.error('Auth callback error:', error);
-          throw error;
+          await fail(error, callbackType);
+          return;
         }
 
         if (session) {
-          // Update auth store with the session
           setSession(session);
-          
-          // Wait for state to propagate (and for storage to persist, especially for OAuth/recovery)
           await new Promise(resolve => setTimeout(resolve, 300));
-          
-          // Handle based on callback type
+
           if (callbackType === 'email_verification') {
-            // Check if email is now verified
             const isVerified = !!session.user?.email_confirmed_at;
-            
             if (isVerified) {
+              trackVerificationSuccessOnce();
               setStatus('success');
               setMessage('Email verified successfully!');
-              
               setTimeout(() => {
                 router.replace('/(tabs)/analyze');
               }, 1500);
               return;
             }
           } else if (callbackType === 'recovery') {
-            // For password recovery, give storage time to persist (helps Google/OAuth users)
             await new Promise(resolve => setTimeout(resolve, 200));
             router.replace('/auth/reset-password');
             return;
           }
-          
-          // For OAuth or general callbacks
-          // Check if user has an existing profile
+
           let hasProfile = false;
           try {
             const profileData = await getCurrentUser();
             hasProfile = !!profileData?.user?.displayName;
-          } catch (e) {
+          } catch {
             console.log('No profile found, user may be new');
           }
 
-          // Save onboarding answers if available and user is new
           if (!hasProfile && answers.tradingStyle) {
             try {
               await updateProfile(onboardingFields(answers));
@@ -224,31 +216,38 @@ export default function AuthCallbackScreen() {
 
           setStatus('success');
           setMessage('Success!');
-          // Navigate immediately (AuthGate will redirect authenticated users to main app)
           router.replace('/(tabs)/analyze');
-        } else {
-          // No session found - might be an invalid or expired link
-          setErrorMessage('The link may have expired or is invalid. Please try again.');
-          setStatus('error');
+          return;
         }
+
+        const missing = classifyMissingSession(callbackType);
+        if (missing.kind === 'verification_expired') {
+          trackJourney('verification_link_expired');
+        }
+        if (missing.showVerificationRecovery) {
+          const pending = await loadPendingVerification();
+          if (pending?.email) {
+            setPendingEmail(pending.email);
+            await hydrateResendCooldown(pending.email);
+          }
+        }
+        setClassified(missing);
+        setStatus('error');
       } catch (error) {
         console.error('Callback error:', error);
-        setErrorMessage(error instanceof Error ? error.message : 'Authentication failed');
-        setStatus('error');
+        await fail(error, callbackType);
       }
     };
 
-    // Handle deep link on mobile (browser redirects back with tokens in URL)
     const handleDeepLink = async (event: { url: string }) => {
+      handledRef.current = false;
       await handleCallback(event.url);
     };
 
-    // Set up deep link listener for mobile
     if (Platform.OS !== 'web') {
       subscription = Linking.addEventListener('url', handleDeepLink);
     }
 
-    // Process the callback (on web uses window.location; on mobile uses getInitialURL() or deep link event)
     handleCallback();
 
     return () => {
@@ -257,11 +256,32 @@ export default function AuthCallbackScreen() {
   }, []);
 
   const handleContinue = () => {
-    router.replace('/(onboarding)/home');
+    router.replace('/(tabs)/analyze');
   };
 
   const handleSignIn = () => {
     router.replace('/(onboarding)/account');
+  };
+
+  const handleOpenVerify = () => {
+    router.replace('/(onboarding)/verify-email');
+  };
+
+  const handleForgotPassword = () => {
+    router.replace('/(onboarding)/forgot-password');
+  };
+
+  const handleResend = async () => {
+    if (!pendingEmail || resendCooldown > 0 || isResending) return;
+    setResendNote(null);
+    try {
+      if (await resendVerification(pendingEmail)) {
+        trackJourney('verification_resend');
+        setResendNote('New verification email sent. Check your inbox and spam folder.');
+      }
+    } catch (error) {
+      setResendNote(error instanceof Error ? error.message : 'Could not resend email.');
+    }
   };
 
   if (status === 'processing') {
@@ -287,24 +307,67 @@ export default function AuthCallbackScreen() {
     );
   }
 
-  // Error state
+  const title = classified?.title ?? 'Something went wrong';
+  const description = classified?.message ?? 'There was an issue processing your request.';
+  const showVerification = classified?.showVerificationRecovery === true;
+  const showRecoveryHelp = classified?.kind === 'recovery_error';
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} testID="auth-callback-error">
       <View style={styles.errorIcon}>
         <Text style={styles.errorIconText}>!</Text>
       </View>
-      <Text style={styles.title}>Something went wrong</Text>
-      <Text style={styles.description}>
-        {errorMessage || 'There was an issue processing your request.'}
-      </Text>
+      <Text style={styles.title}>{title}</Text>
+      <Text style={styles.description}>{description}</Text>
+      {showVerification ? (
+        <Text style={styles.description}>
+          Check Spam or Junk if you are waiting on a new email. Open only the newest link.
+        </Text>
+      ) : null}
+      {showVerification && pendingEmail ? (
+        <Button
+          title={
+            isResending
+              ? 'Sending…'
+              : resendCooldown > 0
+                ? `Resend in ${resendCooldown}s`
+                : 'Resend verification email'
+          }
+          onPress={handleResend}
+          disabled={isResending || resendCooldown > 0}
+          size="lg"
+          style={styles.button}
+          testID="auth-callback-resend"
+        />
+      ) : null}
+      {resendNote ? <Text style={styles.description}>{resendNote}</Text> : null}
+      {showVerification ? (
+        <Button
+          title="Open verification help"
+          onPress={handleOpenVerify}
+          size="lg"
+          style={styles.button}
+          testID="auth-callback-verify-email"
+        />
+      ) : null}
+      {showRecoveryHelp ? (
+        <Button
+          title="Request a new reset email"
+          onPress={handleForgotPassword}
+          size="lg"
+          style={styles.button}
+          testID="auth-callback-forgot-password"
+        />
+      ) : null}
       <Button
         title="Sign In"
         onPress={handleSignIn}
+        variant="outline"
         size="lg"
-        style={styles.button}
+        style={styles.secondaryButton}
       />
       <Button
-        title="Continue Anyway"
+        title="Continue to app"
         onPress={handleContinue}
         variant="outline"
         size="lg"
@@ -365,14 +428,15 @@ const styles = StyleSheet.create({
     ...typography.bodyMd,
     color: colors.neutral[600],
     textAlign: 'center',
-    marginBottom: spacing.xl,
+    marginBottom: spacing.md,
     lineHeight: 24,
   },
   button: {
     minWidth: 200,
+    marginBottom: spacing.sm,
   },
   secondaryButton: {
     minWidth: 200,
-    marginTop: spacing.md,
+    marginTop: spacing.sm,
   },
 });

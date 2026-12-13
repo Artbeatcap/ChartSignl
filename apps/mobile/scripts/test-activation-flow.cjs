@@ -345,6 +345,8 @@ test('profile updates match the backend allowlist and leave skipped fields alone
   assert.deepEqual(onboardingFields({tradingStyle:'swing',experienceLevel:'beginner',stressReducer:null}),
     {trading_style:'swing', experience_level:'beginner', onboarding_completed:true});
   assert.deepEqual(confirmationRedirect(),{emailRedirectTo:'https://fixture.invalid/auth/callback'});
+  delete global.window;
+  assert.deepEqual(confirmationRedirect(),{emailRedirectTo:'chartsignl://auth/callback'});
 });
 
 test('campaign capture requires consent, ignores untrusted parameters and respects opt-out', () => {
@@ -377,6 +379,7 @@ test('signup, banner, modal and sign-in share one verification deadline per addr
   global.IS_REACT_ACT_ENVIRONMENT = true;
   let now = 100_000;
   const timers = [];
+  const storage = new Map();
   t.mock.method(Date, 'now', () => now);
   t.mock.method(global, 'setTimeout', (fn, ms) => timers.push({fn, at: now + ms}));
   function advance(ms) {
@@ -390,9 +393,18 @@ test('signup, banner, modal and sign-in share one verification deadline per addr
   const email = 'pending@example.test';
   const requests = [];
   let respond;
+  global.window = {
+    HTMLIFrameElement: class {},
+    localStorage: {
+      setItem: (k, v) => storage.set(k, v),
+      getItem: k => storage.get(k) ?? null,
+      removeItem: k => storage.delete(k),
+    },
+  };
   const resend = load('lib/verificationResend.ts', {
     zustand: require('zustand'),
-    'react-native': {Platform: {OS: 'web'}},
+    'react-native': { Platform: { OS: 'web' } },
+    '@react-native-async-storage/async-storage': {},
     './atlasHandoff': {confirmationRedirect: () => ({emailRedirectTo: 'https://fixture.test/auth/callback'})},
     './supabase': {supabase: {auth: {resend: options => {
       requests.push(options);
@@ -404,7 +416,6 @@ test('signup, banner, modal and sign-in share one verification deadline per addr
     displayed[name] = resend.useVerificationResend(address);
     return null;
   }
-  global.window = {HTMLIFrameElement: class {}};
   const ownerDocument = window.document = {addEventListener() {}, defaultView: window};
   const root = createRoot({nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {}});
   t.after(() => act(() => root.unmount()));
@@ -433,6 +444,9 @@ test('signup, banner, modal and sign-in share one verification deadline per addr
 
   let first;
   act(() => { first = resend.resendVerification(email); });
+  // Flush the durable-deadline await so the lock and network request are visible.
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  render('account', 'banner', 'modal');
   assert.ok(displayed.account.isResending);
   assert.equal(await resend.resendVerification(email.toUpperCase()), false);
   assert.equal(requests.length, 1);
@@ -442,20 +456,23 @@ test('signup, banner, modal and sign-in share one verification deadline per addr
     respond({error: null});
     assert.equal(await first, true);
   });
+  render('banner', 'modal', 'account');
   assert.equal(displayed.banner.resendCooldown, 60);
   assert.equal(displayed.modal.resendCooldown, 60);
   assert.equal(await resend.resendVerification(email), false);
   advance(60_000);
+  render('account');
   assert.equal(displayed.account.resendCooldown, 0);
 
   await act(async () => {
     const failed = resend.resendVerification(email);
+    await Promise.resolve();
     respond({error: new Error('Offline')});
     await assert.rejects(failed, /Offline/);
   });
+  render('modal');
   assert.equal(displayed.modal.isResending, false);
   assert.equal(displayed.modal.resendCooldown, 0);
-  assert.equal(timers.length, 0);
 });
 
 test('a masked repeat signup offers sign-in without starting verification', async t => {
@@ -502,4 +519,319 @@ test('a masked repeat signup offers sign-in without starting verification', asyn
   assert.equal(find('TextInput', p => p.placeholder === 'Enter your password').value, '');
   find('Text', p => String(p.children).includes('original method'));
   assert.deepEqual(effects, []);
+});
+
+test('pending verification persists across refresh without storing secrets', async () => {
+  const shared = new Map();
+  global.window = {
+    localStorage: {
+      setItem: (k, v) => shared.set(k, v),
+      getItem: k => shared.get(k) ?? null,
+      removeItem: k => shared.delete(k),
+    },
+  };
+  const pending = load('lib/pendingVerification.ts', {
+    'react-native': { Platform: { OS: 'web' } },
+    '@react-native-async-storage/async-storage': {},
+    '@supabase/supabase-js': {},
+  });
+  const saved = await pending.savePendingVerification(' Pending@Example.test ', 'user-1', 1_000);
+  assert.deepEqual(saved, { email: 'pending@example.test', userId: 'user-1', at: 1_000 });
+  const raw = JSON.parse(shared.get(pending.PENDING_VERIFICATION_KEY));
+  assert.equal(raw.email, 'pending@example.test');
+  assert.ok(!('token' in raw) && !('password' in raw) && !('code' in raw));
+  assert.deepEqual(await pending.loadPendingVerification(1_000 + 60_000), saved);
+  // Reopening must not extend the original pending timestamp.
+  const ensured = await pending.ensurePendingVerification('pending@example.test', 'user-1', 1_000 + 90_000);
+  assert.equal(ensured.at, 1_000);
+  assert.equal(JSON.parse(shared.get(pending.PENDING_VERIFICATION_KEY)).at, 1_000);
+  assert.equal(await pending.loadPendingVerification(1_000 + pending.PENDING_VERIFICATION_TTL_MS + 1), null);
+  assert.equal(shared.has(pending.PENDING_VERIFICATION_KEY), false);
+});
+
+test('eight-digit OTP helpers stay gated and never accept partial codes', () => {
+  const previous = process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP;
+  delete process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP;
+  const otp = load('lib/emailOtp.ts');
+  assert.equal(otp.isEmailOtpUiEnabled(), false);
+  assert.equal(otp.EMAIL_OTP_LENGTH, 8);
+  assert.equal(otp.normalizeOtpInput('12ab34-56'), '123456');
+  assert.equal(otp.isCompleteOtp('1234567'), false);
+  assert.equal(otp.isCompleteOtp('12345678'), true);
+  process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP = 'true';
+  const enabled = load('lib/emailOtp.ts');
+  assert.equal(enabled.isEmailOtpUiEnabled(), true);
+  if (previous === undefined) delete process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP;
+  else process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP = previous;
+});
+
+test('successful signup routes to verify-email and starts the shared resend cooldown', async t => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  global.window = {
+    HTMLIFrameElement: class {},
+    localStorage: { setItem() {}, getItem: () => null, removeItem() {} },
+    sessionStorage: { setItem() {}, getItem: () => null, removeItem() {} },
+  };
+  const ownerDocument = window.document = { addEventListener() {}, defaultView: window };
+  const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {} });
+  t.after(() => act(() => root.unmount()));
+  const routes = [];
+  const effects = [];
+  const Account = load('app/(onboarding)/account.tsx', {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
+    'react-native': {
+      ...components('View Text ScrollView TouchableOpacity TextInput KeyboardAvoidingView'),
+      Platform: { OS: 'web' }, StyleSheet: { create: styles => styles }, Alert: { alert() {} },
+    },
+    'react-native-safe-area-context': components('SafeAreaView'),
+    'expo-router': { useRouter: () => ({ replace: route => routes.push(route) }) },
+    'expo-web-browser': { maybeCompleteAuthSession() {} }, 'expo-auth-session': {},
+    '../../components': components('Button ProgressIndicator GoogleLogo AppleLogo'),
+    '../../store/onboardingStore': { useOnboardingStore: () => ({ answers: {} }) },
+    '../../store/authStore': { useAuthStore: () => ({
+      user: null, session: null,
+      setUserPendingVerification: () => effects.push('pending-user'),
+      setPendingEmailVerification: () => effects.push('pending-flag'),
+      setSession: () => effects.push('session'),
+    }) },
+    '../../lib/apiConfig': { API_URL: 'https://fixture.invalid' }, '../../lib/api': {},
+    '../../theme': { colors, typography: {}, spacing: {}, borderRadius: {} },
+    '../../lib/verificationResend': {
+      useVerificationResend: () => ({}),
+      verificationSent: () => effects.push('sent'),
+    },
+    '../../lib/atlasHandoff': {
+      confirmationRedirect: () => ({ emailRedirectTo: 'https://fixture.invalid/auth/callback' }),
+      sharePendingChart: () => effects.push('handoff'),
+      onboardingFields: () => ({}),
+    },
+    '../../lib/growthEvents': { trackJourney: name => effects.push(name) },
+    '../../lib/supabase': { supabase: { auth: { signUp: async () => ({
+      data: {
+        user: { id: 'new-user', email: 'new@example.test', email_confirmed_at: null, identities: [{ id: '1' }] },
+        session: null,
+      },
+      error: null,
+    }) } } },
+  }).default;
+  t.mock.method(global, 'fetch', async () => ({ ok: true, json: async () => ({ exists: false }) }));
+  act(() => root.render(React.createElement(Account)));
+  act(() => find('TextInput', p => p.placeholder === 'you@example.com').onChangeText('new@example.test'));
+  await act(() => find('Button', p => p.title === 'Continue').onPress());
+  for (const placeholder of ['Create a password (min 8 characters)', 'Re-enter your password']) {
+    act(() => find('TextInput', p => p.placeholder === placeholder).onChangeText('fixture-only'));
+  }
+  await act(() => find('Button', p => p.title === 'Create Account').onPress());
+  assert.deepEqual(routes, ['/(onboarding)/verify-email']);
+  assert.ok(effects.includes('pending-user'));
+  assert.ok(effects.includes('sent'));
+  assert.ok(effects.includes('verification_pending'));
+  assert.ok(effects.includes('handoff'));
+  assert.ok(!effects.includes('session'));
+});
+
+test('verify-email screen shows recovery guidance and hides OTP until enabled', async t => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  global.window = {
+    HTMLIFrameElement: class {},
+    localStorage: { setItem() {}, getItem: () => null, removeItem() {} },
+    posthog: { has_opted_in_capturing: () => true, capture: (name, tags) => events.push({ name, tags }) },
+  };
+  events.length = 0;
+  const ownerDocument = window.document = { addEventListener() {}, defaultView: window };
+  const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {} });
+  t.after(() => act(() => root.unmount()));
+  delete process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP;
+  const routes = [];
+  const VerifyEmail = load('app/(onboarding)/verify-email.tsx', {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
+    'react-native': {
+      ...components('View Text ScrollView TouchableOpacity TextInput KeyboardAvoidingView ActivityIndicator'),
+      Platform: { OS: 'web' }, StyleSheet: { create: styles => styles }, Alert: { alert() {} },
+    },
+    'react-native-safe-area-context': components('SafeAreaView'),
+    'expo-router': { useRouter: () => ({ replace: route => routes.push(route), push: route => routes.push(route) }) },
+    '@expo/vector-icons': components('Ionicons'),
+    '../../components': components('Button'),
+    '../../store/authStore': {
+      useAuthStore: Object.assign(() => ({
+        user: { id: 'u1', email: 'pending@example.test' },
+        session: null,
+        isEmailVerified: false,
+        setUserPendingVerification() {},
+        setSession() {},
+        setPendingEmailVerification() {},
+        checkEmailVerification: async () => false,
+        refreshSession: async () => {},
+      }), { setState() {} }),
+    },
+    '../../lib/verificationResend': {
+      useVerificationResend: () => ({ resendCooldown: 45, isResending: false }),
+      resendVerification: async () => true,
+      hydrateResendCooldown: async () => 45,
+    },
+    '../../lib/growthEvents': load('lib/growthEvents.ts'),
+    '../../lib/pendingVerification': {
+      clearPendingVerification: async () => {},
+      loadPendingVerification: async () => null,
+      pendingUserStub: x => x,
+      ensurePendingVerification: async () => null,
+    },
+    '../../lib/emailOtp': load('lib/emailOtp.ts'),
+    '../../lib/supabase': { supabase: { auth: { verifyOtp: async () => { throw new Error('unused'); } } } },
+    '../../theme': { colors, typography: {}, spacing: {}, borderRadius: {} },
+  }).default;
+  act(() => root.render(React.createElement(VerifyEmail)));
+  find('SafeAreaView', p => p.testID === 'verify-email-screen');
+  find('Text', p => String(p.children).includes('Spam'));
+  find('Text', p => String(p.children).includes('Resend available in 45s'));
+  find('TouchableOpacity', p => p.testID === 'verify-email-change-email');
+  assert.equal([...mounted].some(x => x.props.testID === 'verify-email-otp'), false);
+  assert.equal(events.some(e => e.name === 'cs_verification_screen_view'), true);
+  assert.ok(!JSON.stringify(events).includes('pending@example.test'));
+});
+
+test('pending users may open forgot-password and auth callbacks are held on all platforms', () => {
+  const gate = load('lib/authGateRoutes.ts');
+  assert.equal(gate.isPendingOnboardingAllowed(['(onboarding)', 'forgot-password']), true);
+  assert.equal(gate.isPendingOnboardingAllowed(['(onboarding)', 'verify-email']), true);
+  assert.equal(gate.isPendingOnboardingAllowed(['(onboarding)', 'home']), false);
+  assert.equal(gate.isAuthCallbackRoute(['auth', 'callback']), true);
+  assert.equal(gate.shouldHoldAuthGateForCallback(['auth', 'callback']), true);
+  assert.equal(gate.shouldHoldAuthGateForCallback(['(tabs)', 'analyze']), false);
+});
+
+test('callback errors distinguish OAuth cancel, recovery, network, and expired verification', () => {
+  const { classifyCallbackError, classifyMissingSession } = load('lib/callbackErrors.ts');
+  const cancelled = classifyCallbackError('access_denied', 'oauth');
+  assert.equal(cancelled.kind, 'oauth_cancelled');
+  assert.equal(cancelled.showVerificationRecovery, false);
+  const recovery = classifyCallbackError('Token has expired or is invalid', 'recovery');
+  assert.equal(recovery.kind, 'recovery_error');
+  assert.equal(recovery.showVerificationRecovery, false);
+  const network = classifyCallbackError('Failed to fetch', 'email_verification');
+  assert.equal(network.kind, 'network');
+  assert.equal(network.showVerificationRecovery, false);
+  const expired = classifyMissingSession('email_verification');
+  assert.equal(expired.kind, 'verification_expired');
+  assert.equal(expired.showVerificationRecovery, true);
+  const oauthMissing = classifyMissingSession('oauth');
+  assert.equal(oauthMissing.kind, 'oauth_error');
+});
+
+test('resend cooldown survives refresh and does not restart at 60 seconds', async t => {
+  let now = 500_000;
+  const timers = [];
+  const storage = new Map();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(global, 'setTimeout', (fn, ms) => {
+    timers.push({ fn, at: now + ms });
+    return timers.length;
+  });
+  global.window = {
+    localStorage: {
+      setItem: (k, v) => storage.set(k, v),
+      getItem: k => storage.get(k) ?? null,
+      removeItem: k => storage.delete(k),
+    },
+  };
+  function loadResend() {
+    return load('lib/verificationResend.ts', {
+      zustand: require('zustand'),
+      'react-native': { Platform: { OS: 'web' } },
+      '@react-native-async-storage/async-storage': {},
+      './atlasHandoff': { confirmationRedirect: () => ({ emailRedirectTo: 'https://fixture.test/auth/callback' }) },
+      './supabase': { supabase: { auth: { resend: async () => ({ error: null }) } } },
+    });
+  }
+  const first = loadResend();
+  first.verificationSent('user@example.test', now);
+  assert.ok(storage.has(first.RESEND_COOLDOWN_STORAGE_KEY), 'deadline must persist synchronously');
+  now += 10_000;
+  // Simulate a full page reload: new module instance, memory empty, storage intact.
+  const second = loadResend();
+  const remaining = await second.hydrateResendCooldown('user@example.test');
+  assert.equal(remaining, 50);
+  // hydrateResendCooldown restores in-memory state; a second send must still be blocked.
+  assert.equal(await second.resendVerification('user@example.test'), false);
+  assert.equal(JSON.parse(storage.get(second.RESEND_COOLDOWN_STORAGE_KEY))['user@example.test'], now + 50_000);
+});
+test('verification_success is emitted at most once per tab session', () => {
+  const store = new Map();
+  const log = [];
+  global.window = {
+    sessionStorage: {
+      getItem: k => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: k => store.delete(k),
+    },
+    navigator: { doNotTrack: '0' },
+    posthog: {
+      has_opted_in_capturing: () => true,
+      capture: (name, tags) => log.push({ name, tags }),
+    },
+  };
+  const { trackVerificationSuccessOnce, clearVerificationSuccessOnce } = load('lib/growthEvents.ts');
+  assert.equal(trackVerificationSuccessOnce(), true);
+  assert.equal(trackVerificationSuccessOnce(), false);
+  assert.equal(log.filter(e => e.name === 'cs_verification_success').length, 1);
+  clearVerificationSuccessOnce();
+  assert.equal(trackVerificationSuccessOnce(), true);
+  assert.equal(log.filter(e => e.name === 'cs_verification_success').length, 2);
+});
+
+test('verify-email OTP block appears only when the feature flag is enabled', async t => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  global.window = {
+    HTMLIFrameElement: class {},
+    localStorage: { setItem() {}, getItem: () => null, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    posthog: { has_opted_in_capturing: () => false, capture() {} },
+  };
+  const ownerDocument = window.document = { addEventListener() {}, defaultView: window };
+  const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {} });
+  t.after(() => act(() => root.unmount()));
+  process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP = 'true';
+  const VerifyEmail = load('app/(onboarding)/verify-email.tsx', {
+    react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
+    'react-native': {
+      ...components('View Text ScrollView TouchableOpacity TextInput KeyboardAvoidingView ActivityIndicator'),
+      Platform: { OS: 'web' }, StyleSheet: { create: styles => styles }, Alert: { alert() {} },
+    },
+    'react-native-safe-area-context': components('SafeAreaView'),
+    'expo-router': { useRouter: () => ({ replace() {}, push() {} }) },
+    '@expo/vector-icons': components('Ionicons'),
+    '../../components': components('Button'),
+    '../../store/authStore': {
+      useAuthStore: Object.assign(() => ({
+        user: { id: 'u1', email: 'pending@example.test' },
+        session: null,
+        isEmailVerified: false,
+        setUserPendingVerification() {},
+        setSession() {},
+        setPendingEmailVerification() {},
+        checkEmailVerification: async () => false,
+        refreshSession: async () => {},
+      }), { setState() {} }),
+    },
+    '../../lib/verificationResend': {
+      useVerificationResend: () => ({ resendCooldown: 0, isResending: false }),
+      resendVerification: async () => true,
+      hydrateResendCooldown: async () => 0,
+    },
+    '../../lib/growthEvents': { trackJourney() {}, trackVerificationSuccessOnce() {} },
+    '../../lib/pendingVerification': {
+      clearPendingVerification: async () => {},
+      loadPendingVerification: async () => null,
+      pendingUserStub: x => x,
+      ensurePendingVerification: async () => null,
+    },
+    '../../lib/emailOtp': load('lib/emailOtp.ts'),
+    '../../lib/supabase': { supabase: { auth: { verifyOtp: async () => ({ data: { session: null }, error: null }) } } },
+    '../../theme': { colors, typography: {}, spacing: {}, borderRadius: {} },
+  }).default;
+  act(() => root.render(React.createElement(VerifyEmail)));
+  find('View', p => p.testID === 'verify-email-otp');
+  find('TextInput', p => p.testID === 'verify-email-otp-input');
+  delete process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP;
 });

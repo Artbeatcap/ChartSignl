@@ -9,6 +9,11 @@ import { useAuthStore } from '../store/authStore';
 import { subscriptionService } from '../services/subscription.service';
 import { colors } from '../theme';
 import { usePushNotifications } from '../lib/usePushNotifications';
+import {
+  isAuthCallbackRoute,
+  isPendingOnboardingAllowed,
+  isResetPasswordRoute,
+} from '../lib/authGateRoutes';
 import { EducationProvider } from '../components/education';
 
 type ErrorBoundaryState = { hasError: boolean; error: Error | null };
@@ -173,16 +178,17 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const isGuestAnalyzeRoute = webGuestTab;
     
     // Exclude reset-password from redirect - it needs a session (from recovery token) but user should stay on screen
-    const isResetPassword = segments[0] === 'auth' && segments[1] === 'reset-password';
+    const isResetPassword = isResetPasswordRoute(segments);
     
     // Check if user has any auth (session OR user object for unverified users)
     const hasAuth = session || user;
-    // The web callback owns its final navigation. Redirecting on SIGNED_IN
-    // here can mount Analyze twice and consume the handoff before recovery.
-    if (Platform.OS === 'web' && segments[0] === 'auth' && segments[1] === 'callback') return;
-    // Pending users must be able to sign in after verifying on a different device.
-    if (Platform.OS === 'web' && !session && user &&
-        segments[0] === '(onboarding)' && segments[1] === 'account') return;
+    // Callback owns final navigation on web and native until processing finishes.
+    if (isAuthCallbackRoute(segments)) return;
+
+    // Pending email verification: allow account, verify-email, and password recovery.
+    const isPendingEmail =
+      !session && !!user && !user.email_confirmed_at;
+    if (isPendingEmail && isPendingOnboardingAllowed(segments)) return;
 
     if (!hasAuth && !inAuthGroup && !isGuestAnalyzeRoute) {
       // User is not signed in and trying to access protected route
@@ -190,6 +196,12 @@ function AuthGate({ children }: { children: React.ReactNode }) {
       console.log('AuthGate: No auth, redirecting to home');
       router.replace('/(onboarding)/home');
     } else if (hasAuth && inAuthGroup && !isResetPassword) {
+      // Pending users on other onboarding screens go to verify-email, not analyze.
+      // forgot-password is already allowed above.
+      if (isPendingEmail && segments[0] === '(onboarding)') {
+        router.replace('/(onboarding)/verify-email');
+        return;
+      }
       // User is signed in but on an auth/onboarding screen — redirect to main app
       if (segments[0] === '(onboarding)' || segments[0] === 'auth') {
         console.log('AuthGate: Has auth, on auth/onboarding, redirecting to analyze');

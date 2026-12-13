@@ -111,9 +111,10 @@ export function onboardingFields(answers: OnboardingAnswers) {
   };
 }
 
+/** Redirect after email confirmation link. Web uses origin; native uses deep link. */
 export function confirmationRedirect() {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return { emailRedirectTo: window.location.origin + '/auth/callback' };
   }
-  return undefined;
+  return { emailRedirectTo: 'chartsignl://auth/callback' };
 }

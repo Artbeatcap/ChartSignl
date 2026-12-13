@@ -1,5 +1,11 @@
 import { clearHandoff } from '../lib/atlasHandoff';
-import { clearCampaign } from '../lib/growthEvents';
+import { clearCampaign, clearVerificationSuccessOnce } from '../lib/growthEvents';
+import {
+  clearPendingVerification,
+  ensurePendingVerification,
+  loadPendingVerification,
+  pendingUserStub,
+} from '../lib/pendingVerification';
 import { create } from 'zustand';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
@@ -65,6 +71,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       isEmailVerified,
       pendingEmailVerification: !isEmailVerified,
     });
+    if (!isEmailVerified && user?.email && user.id) {
+      void ensurePendingVerification(user.email, user.id);
+    }
   },
 
   initialize: async () => {
@@ -94,25 +103,53 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       
       const isEmailVerified = !!session?.user?.email_confirmed_at;
-      
-      set({
-        session,
-        user: session?.user ?? null,
-        isLoading: false,
-        isInitialized: true,
-        isEmailVerified,
-      });
 
-      // Check subscription status if user is logged in (don't await to prevent blocking)
       if (session?.user) {
+        if (isEmailVerified) {
+          void clearPendingVerification();
+        }
+        set({
+          session,
+          user: session.user,
+          isLoading: false,
+          isInitialized: true,
+          isEmailVerified,
+          pendingEmailVerification: !isEmailVerified,
+        });
         get().checkSubscriptionStatus().catch((err) => {
           console.error('Error checking subscription status during init:', err);
         });
+      } else {
+        const pending = await loadPendingVerification();
+        if (pending) {
+          set({
+            session: null,
+            user: pendingUserStub(pending),
+            isLoading: false,
+            isInitialized: true,
+            isEmailVerified: false,
+            pendingEmailVerification: true,
+          });
+        } else {
+          set({
+            session: null,
+            user: null,
+            isLoading: false,
+            isInitialized: true,
+            isEmailVerified: true,
+            pendingEmailVerification: false,
+          });
+        }
       }
 
       // Set up auth state change listener (only once)
       supabase.auth.onAuthStateChange(async (event, session) => {
-        if (event === 'SIGNED_OUT') { clearHandoff(); clearCampaign(); }
+        if (event === 'SIGNED_OUT') {
+          clearHandoff();
+          clearCampaign();
+          clearVerificationSuccessOnce();
+          void clearPendingVerification();
+        }
 
         // When Supabase reports null session (e.g. TOKEN_REFRESHED failure or transient),
         // try refresh once before clearing so we don't log the user out on blips (e.g. opening settings).
@@ -123,6 +160,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             if (get().session) return;
           } catch (_) {
             // Fall through to clear
+          }
+        }
+
+        // Preserve durable pending-verification users when Supabase has no session yet.
+        // Otherwise INITIAL_SESSION / TOKEN_REFRESHED with null would wipe signup state.
+        if (!session && event !== 'SIGNED_OUT') {
+          const current = get();
+          if (current.pendingEmailVerification && current.user && !current.user.email_confirmed_at) {
+            return;
+          }
+          const pending = await loadPendingVerification();
+          if (pending) {
+            set({
+              session: null,
+              user: pendingUserStub(pending),
+              isEmailVerified: false,
+              pendingEmailVerification: true,
+            });
+            return;
           }
         }
 
@@ -144,11 +200,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
         // If user just verified their email, update state
         if (event === 'USER_UPDATED' && session?.user?.email_confirmed_at) {
+          void clearPendingVerification();
           set({
             isEmailVerified: true,
             showEmailVerificationModal: false,
             pendingEmailVerification: false,
           });
+        }
+
+        // Fresh session after link/OTP verify — drop pending snapshot
+        if (session?.user?.email_confirmed_at) {
+          void clearPendingVerification();
         }
       });
       
@@ -227,6 +289,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           
           // If just verified, also refresh the session to get fresh tokens
           if (isVerified && !currentState.isEmailVerified) {
+            void clearPendingVerification();
             await get().refreshSession();
           }
         }
@@ -298,6 +361,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const clearStateAndReturn = () => {
       clearHandoff();
       clearCampaign();
+      clearVerificationSuccessOnce();
+      void clearPendingVerification();
       set({
         session: null,
         user: null,
