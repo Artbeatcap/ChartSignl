@@ -143,6 +143,26 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
   assert.equal(find('StockChart').supportLevels[0].price, 99);
   assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
   assert.ok(!storage.has('cs:guest-chart:v1'), 'no chart persisted before account CTA');
+  await t.test('signup after a completed free run never counts as a locked signup', async () => {
+    const savedFetch = global.fetch, start = events.length, routeStart = routes.length;
+    const pings = [];
+    global.fetch = async url => { pings.push(url); };
+    try {
+      const header = find('TouchableOpacity', p => p.children?.props?.children === 'Sign up');
+      const primary = find('Button', p => p.testID === 'atlas-analyze-cta');
+      assert.equal(primary.title, 'Create a free account');
+      act(() => header.onPress());
+      await act(() => primary.onPress());
+      assert.deepEqual(events.slice(start).map(e => e.name), ['cs_account_click', 'cs_account_click']);
+      assert.deepEqual(pings, []);
+      assert.equal(routes.length, routeStart + 2);
+    } finally {
+      global.fetch = savedFetch;
+      routes.length = routeStart;
+      events.length = start;
+      storage.delete(key);
+    }
+  });
   const signup = find('Button', p => p.testID !== 'atlas-analyze-cta' && /account|sign up/i.test(p.title));
   act(() => signup.onPress());
   assert.deepEqual(routes, ['/(onboarding)/account']);
@@ -320,6 +340,27 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
     assert.equal(find('StockChart').showPrediction, false);
     assert.deepEqual(find('StockChart').supportLevels, []);
     assert.ok(!storage.has('cs:guest-chart:v1'));
+  });
+  await t.test('pre-existing guest lock sends one ping and still navigates on repeated clicks', async () => {
+    const savedFetch = global.fetch, start = events.length, routeStart = routes.length;
+    const pings = [];
+    fixture.user = fixture.session = null;
+    // The earlier guest run exhausted quota. This new mount has no result.
+    assert.ok(calls.length);
+    global.fetch = async (url, options) => { pings.push([url, options.method]); };
+    try {
+      open('?symbol=NVDA', 'already-locked');
+      const header = find('TouchableOpacity', p => p.children?.props?.children === 'Sign up');
+      const primary = find('Button', p => p.testID === 'atlas-analyze-cta');
+      act(() => header.onPress());
+      await act(() => primary.onPress());
+      assert.deepEqual(pings, [['https://fixture.invalid/api/analyze-guest/locked-cta', 'POST']]);
+      assert.equal(events.slice(start).filter(e => e.name === 'cs_guest_locked_cta').length, 1);
+      assert.equal(routes.length, routeStart + 2);
+    } finally {
+      global.fetch = savedFetch;
+      storage.delete(key);
+    }
   });
   await t.test('a slow response cannot attach NVDA levels to a different ticker', async () => {
     fixture.user = fixture.session = null;
@@ -876,7 +917,9 @@ test('verify-email OTP block appears only when the feature flag is enabled', asy
 test('OTP paste with leading zeros submits and redirects on success', async t => {
   const { routes, effects, verifyCalls } = mountVerifyEmail(t);
   await act(async () => {
-    find('TextInput', p => p.testID === 'verify-email-otp-input').onChangeText('01 23-4567');
+    const input = find('TextInput', p => p.testID === 'verify-email-otp-input');
+    // Browsers enforce maxLength on raw text before React normalizes it.
+    input.onChangeText('01 23-4567'.slice(0, input.maxLength));
   });
   await act(async () => {
     find('Button', p => p.title === 'Verify code').onPress();

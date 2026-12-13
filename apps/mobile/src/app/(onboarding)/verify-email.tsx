@@ -273,7 +273,8 @@ export default function VerifyEmailScreen() {
                 autoComplete="one-time-code"
                 autoCorrect={false}
                 importantForAutofill="yes"
-                maxLength={EMAIL_OTP_LENGTH}
+                // Allow paste separators before normalizeOtpInput caps the value at eight digits.
+                maxLength={EMAIL_OTP_LENGTH * 4}
                 placeholder="00000000"
                 placeholderTextColor={colors.neutral[400]}
                 editable={!isVerifyingOtp}
