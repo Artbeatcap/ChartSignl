@@ -835,3 +835,58 @@ test('verify-email OTP block appears only when the feature flag is enabled', asy
   find('TextInput', p => p.testID === 'verify-email-otp-input');
   delete process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP;
 });
+
+test('real callback screen handles expired link codes without assuming OAuth or a signup', async t => {
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  const expired = 'error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired';
+  const cases = [
+    ['untyped hash with pending signup', '#' + expired, true, true, true, 0],
+    ['untyped query on another device', '?' + expired, false, false, true, 0],
+    ['known signup', '#type=signup&' + expired, true, true, false, 1],
+    ['password reset', '?type=recovery&' + expired, true, false, true, 0],
+    ['OAuth cancellation', '#error=access_denied&error_description=User+cancelled', true, false, false, 0],
+  ];
+  for (const [label, url, pending, resend, reset, count] of cases) {
+    await t.test(label, async () => {
+      const seen = [];
+      global.window = { HTMLIFrameElement: class {}, location: { href: 'https://fixture.invalid/auth/callback' + url } };
+      const ownerDocument = window.document = { addEventListener() {}, defaultView: window };
+      const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {} });
+      try {
+        const Screen = load('app/auth/callback.tsx', {
+          react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
+          'react-native': {
+            ...components('View Text ScrollView ActivityIndicator'),
+            Platform: { OS: 'web' }, StyleSheet: { create: styles => styles },
+          },
+          'react-native-safe-area-context': components('SafeAreaView'),
+          'expo-router': { useRouter: () => router, useLocalSearchParams: () => ({}) },
+          '../../lib/atlasHandoff': handoff,
+          '../../components': components('Button'),
+          '../../store/authStore': { useAuthStore: () => ({}) },
+          '../../store/onboardingStore': { useOnboardingStore: () => ({answers:{}}) },
+          '../../lib/growthEvents': { trackJourney: name => seen.push(name) },
+          '../../lib/pendingVerification': {
+            loadPendingVerification: async () => pending ? { email:'pending@example.test' } : null,
+          },
+          '../../lib/verificationResend': {
+            useVerificationResend: () => ({ resendCooldown: 0, isResending: false }),
+            hydrateResendCooldown: async () => 0,
+          },
+          '../../lib/callbackErrors': load('lib/callbackErrors.ts'),
+          '../../lib/api': {}, '../../lib/supabase': {supabase:{}},
+          '../../theme': { colors, typography: {}, spacing: {} },
+        }).default;
+        await act(async () => { root.render(React.createElement(Screen)); });
+        const has = id => [...mounted].some(x => x.props.testID === id);
+        const buttons = [...mounted].filter(x=>x.name==='Button').map(x=>x.props.title);
+        assert.ok(buttons.includes('Sign In'));
+        assert.equal(has('auth-callback-resend'), resend);
+        assert.equal(has('auth-callback-forgot-password'), reset);
+        assert.equal(seen.filter(name => name === 'verification_link_expired').length, count);
+      } finally {
+        act(() => root.unmount());
+      }
+    });
+  }
+});

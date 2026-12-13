@@ -10,6 +10,7 @@ export type CallbackErrorKind =
   | 'oauth_error'
   | 'recovery_error'
   | 'verification_expired'
+  | 'email_link_expired'
   | 'network'
   | 'unknown';
 
@@ -32,10 +33,37 @@ function textOf(error: unknown): string {
 export function classifyCallbackError(
   error: unknown,
   callbackType: CallbackType,
-  opts?: { hadVerificationIntent?: boolean }
+  opts?: { hadVerificationIntent?: boolean; errorCode?: string | null }
 ): ClassifiedCallbackError {
   const raw = textOf(error);
   const msg = raw.toLowerCase();
+
+  // Expired email links can arrive without a type, with access_denied as the
+  // outer error. A pending signup alone cannot identify which link was opened.
+  if (opts?.errorCode === 'otp_expired') {
+    if (callbackType === 'recovery') {
+      return {
+        kind: 'recovery_error',
+        title: 'Password reset link expired',
+        message: 'Request a new password reset email and open the latest link.',
+        showVerificationRecovery: false,
+      };
+    }
+    if (callbackType === 'email_verification') {
+      return {
+        kind: 'verification_expired',
+        title: 'Verification link expired',
+        message: 'Request a new verification email and open the latest link.',
+        showVerificationRecovery: true,
+      };
+    }
+    return {
+      kind: 'email_link_expired',
+      title: 'Email link expired or already used',
+      message: 'If you already verified, sign in. Otherwise, request a new link for signup or a password reset.',
+      showVerificationRecovery: true,
+    };
+  }
 
   if (
     /access_denied|user.?denied|cancelled|canceled|request.?canceled|err_request_canceled|popup.?closed/i.test(

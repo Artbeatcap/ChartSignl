@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "otpDisabled": true,
+  "emailPrimary": true,
+  "guestChart": {
+    "ok": true,
+    "symbol": "AAPL",
+    "owner": "user-guest-1"
+  },
+  "screens": [
+    {
+      "name": "signup",
+      "desktop": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\signup-1280.png",
+      "mobile": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\signup-390.png",
+      "mobileMissing": []
+    },
+    {
+      "name": "verify-email",
+      "desktop": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\verify-email-1280.png",
+      "mobile": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\verify-email-390.png",
+      "mobileMissing": []
+    },
+    {
+      "name": "expired-link",
+      "desktop": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\expired-link-1280.png",
+      "mobile": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\expired-link-390.png",
+      "mobileMissing": []
+    },
+    {
+      "name": "forgot-password",
+      "desktop": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\forgot-password-1280.png",
+      "mobile": "C:\\Users\\Art\\VScode\\chartsignl\\apps\\mobile\\scripts\\screenshots\\stage1-app\\forgot-password-390.png",
+      "mobileMissing": []
+    }
+  ]
+}

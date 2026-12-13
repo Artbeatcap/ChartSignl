@@ -1,6 +1,6 @@
 import { clearHandoff, onboardingFields } from '../../lib/atlasHandoff';
 import { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Linking } from 'react-native';
@@ -58,6 +58,7 @@ export default function AuthCallbackScreen() {
         type: hashParams?.get('type') || queryParams?.get('type') || null,
         code: queryParams?.get('code') || hashParams?.get('code') || null,
         error: queryParams?.get('error') || hashParams?.get('error') || null,
+        errorCode: queryParams?.get('error_code') || hashParams?.get('error_code') || null,
         errorDescription:
           queryParams?.get('error_description') || hashParams?.get('error_description') || null,
       };
@@ -74,8 +75,8 @@ export default function AuthCallbackScreen() {
       return 'unknown';
     };
 
-    const fail = async (error: unknown, callbackType: CallbackType) => {
-      const result = classifyCallbackError(error, callbackType);
+    const fail = async (error: unknown, callbackType: CallbackType, errorCode?: string | null) => {
+      const result = classifyCallbackError(error, callbackType, { errorCode });
       if (result.kind === 'verification_expired') {
         trackJourney('verification_link_expired');
       }
@@ -94,6 +95,7 @@ export default function AuthCallbackScreen() {
       if (handledRef.current) return;
       handledRef.current = true;
       let callbackType: CallbackType = 'unknown';
+      let providerErrorCode: string | null = null;
       try {
         let accessToken: string | null = null;
         let refreshToken: string | null = null;
@@ -106,6 +108,7 @@ export default function AuthCallbackScreen() {
           refreshToken = parsed.refreshToken;
           authCode = parsed.code;
           providerError = parsed.error;
+          providerErrorCode = parsed.errorCode;
           providerErrorDescription = parsed.errorDescription;
           callbackType = inferType(parsed.type, accessToken, authCode);
           if (callbackType === 'email_verification') setMessage('Verifying your email...');
@@ -127,6 +130,7 @@ export default function AuthCallbackScreen() {
           accessToken = (params.access_token as string) ?? null;
           refreshToken = (params.refresh_token as string) ?? null;
           authCode = (params.code as string) || null;
+          providerErrorCode ??= (params.error_code as string) || null;
           if (!providerError) {
             providerError = (params.error as string) || null;
             providerErrorDescription = (params.error_description as string) || null;
@@ -137,11 +141,10 @@ export default function AuthCallbackScreen() {
           }
         }
 
-        if (providerError) {
-          const detail = providerErrorDescription
-            ? decodeURIComponent(providerErrorDescription.replace(/\+/g, ' '))
-            : providerError;
-          await fail(detail, callbackType === 'unknown' ? 'oauth' : callbackType);
+        if (providerError || providerErrorCode) {
+          // URLSearchParams and Expo Router have already decoded these values.
+          const detail = providerErrorDescription || providerError || providerErrorCode;
+          await fail(detail, callbackType, providerErrorCode);
           return;
         }
 
@@ -310,69 +313,74 @@ export default function AuthCallbackScreen() {
   const title = classified?.title ?? 'Something went wrong';
   const description = classified?.message ?? 'There was an issue processing your request.';
   const showVerification = classified?.showVerificationRecovery === true;
-  const showRecoveryHelp = classified?.kind === 'recovery_error';
+  const showRecoveryHelp =
+    classified?.kind === 'recovery_error' || classified?.kind === 'email_link_expired';
 
   return (
-    <SafeAreaView style={styles.container} testID="auth-callback-error">
-      <View style={styles.errorIcon}>
-        <Text style={styles.errorIconText}>!</Text>
-      </View>
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.description}>{description}</Text>
-      {showVerification ? (
-        <Text style={styles.description}>
-          Check Spam or Junk if you are waiting on a new email. Open only the newest link.
-        </Text>
-      ) : null}
-      {showVerification && pendingEmail ? (
+    <SafeAreaView style={styles.errorScreen} testID="auth-callback-error">
+      <ScrollView contentContainerStyle={styles.errorContent}>
+        <View style={styles.errorIcon}>
+          <Text style={styles.errorIconText}>!</Text>
+        </View>
+        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.description}>{description}</Text>
+        {showVerification ? (
+          <Text style={styles.description}>
+            {pendingEmail
+              ? 'Check Spam or Junk and open only the newest email.'
+              : 'For signup help, select Sign In and enter your email and password to request another link.'}
+          </Text>
+        ) : null}
+        {showVerification && pendingEmail ? (
+          <Button
+            title={
+              isResending
+                ? 'Sending…'
+                : resendCooldown > 0
+                  ? `Resend in ${resendCooldown}s`
+                  : 'Resend verification email'
+            }
+            onPress={handleResend}
+            disabled={isResending || resendCooldown > 0}
+            size="lg"
+            style={styles.button}
+            testID="auth-callback-resend"
+          />
+        ) : null}
+        {resendNote ? <Text style={styles.description}>{resendNote}</Text> : null}
+        {showVerification && pendingEmail ? (
+          <Button
+            title="Open verification help"
+            onPress={handleOpenVerify}
+            size="lg"
+            style={styles.button}
+            testID="auth-callback-verify-email"
+          />
+        ) : null}
+        {showRecoveryHelp ? (
+          <Button
+            title="Request a new reset email"
+            onPress={handleForgotPassword}
+            size="lg"
+            style={styles.button}
+            testID="auth-callback-forgot-password"
+          />
+        ) : null}
         <Button
-          title={
-            isResending
-              ? 'Sending…'
-              : resendCooldown > 0
-                ? `Resend in ${resendCooldown}s`
-                : 'Resend verification email'
-          }
-          onPress={handleResend}
-          disabled={isResending || resendCooldown > 0}
+          title="Sign In"
+          onPress={handleSignIn}
+          variant="outline"
           size="lg"
-          style={styles.button}
-          testID="auth-callback-resend"
+          style={styles.secondaryButton}
         />
-      ) : null}
-      {resendNote ? <Text style={styles.description}>{resendNote}</Text> : null}
-      {showVerification ? (
         <Button
-          title="Open verification help"
-          onPress={handleOpenVerify}
+          title="Continue to app"
+          onPress={handleContinue}
+          variant="outline"
           size="lg"
-          style={styles.button}
-          testID="auth-callback-verify-email"
+          style={styles.secondaryButton}
         />
-      ) : null}
-      {showRecoveryHelp ? (
-        <Button
-          title="Request a new reset email"
-          onPress={handleForgotPassword}
-          size="lg"
-          style={styles.button}
-          testID="auth-callback-forgot-password"
-        />
-      ) : null}
-      <Button
-        title="Sign In"
-        onPress={handleSignIn}
-        variant="outline"
-        size="lg"
-        style={styles.secondaryButton}
-      />
-      <Button
-        title="Continue to app"
-        onPress={handleContinue}
-        variant="outline"
-        size="lg"
-        style={styles.secondaryButton}
-      />
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -383,6 +391,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: colors.background,
+    padding: spacing.xl,
+  },
+  errorScreen: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  errorContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
     padding: spacing.xl,
   },
   processingText: {
