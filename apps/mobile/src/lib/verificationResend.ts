@@ -92,9 +92,20 @@ function persistUntilSync(email: string, until: number): void {
   }
 }
 
-async function clearPersistedUntil(email: string): Promise<void> {
+async function clearPersistedUntil(email: string, expiredUntil: number): Promise<void> {
+  // Another tab may have sent a newer code while this timer was suspended.
+  // Read and prune web storage synchronously, without deleting a new deadline.
+  if (Platform.OS === 'web') {
+    try {
+      const raw = webStorage()?.getItem(RESEND_COOLDOWN_STORAGE_KEY);
+      if (!raw) return;
+      const deadlines = JSON.parse(raw);
+      if (deadlines[email] === expiredUntil) writeDeadlinesSync(deadlines);
+    } catch { /* Cooldown persistence is best effort. */ }
+    return;
+  }
   const deadlines = await readDeadlines();
-  if (!(email in deadlines)) return;
+  if (deadlines[email] !== expiredUntil) return;
   delete deadlines[email];
   await writeDeadlines(deadlines);
 }
@@ -118,8 +129,9 @@ function scheduleTick(key: string, until: number) {
     if (usePending.getState().entries.get(key)?.until !== until) return;
     const ms = until - Date.now();
     if (ms <= 0) {
+      timers.delete(key);
       update(key);
-      void clearPersistedUntil(key);
+      void clearPersistedUntil(key, until);
       return;
     }
     update(key, { isResending: false, resendCooldown: Math.ceil(ms / 1000), until });
@@ -129,7 +141,7 @@ function scheduleTick(key: string, until: number) {
   const remaining = until - Date.now();
   if (remaining <= 0) {
     update(key);
-    void clearPersistedUntil(key);
+    void clearPersistedUntil(key, until);
     return;
   }
   update(key, {
@@ -172,7 +184,7 @@ export async function hydrateResendCooldown(email: string): Promise<number> {
   const deadlines = await readDeadlines();
   const until = deadlines[key];
   if (typeof until !== 'number' || until <= Date.now()) {
-    if (typeof until === 'number') await clearPersistedUntil(key);
+    if (typeof until === 'number') await clearPersistedUntil(key, until);
     return 0;
   }
   scheduleTick(key, until);

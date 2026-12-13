@@ -1,3 +1,4 @@
+import { screenViewport } from '../../theme/screenViewport';
 import { useMemo, useRef, useState } from 'react';
 import {
   Animated,
@@ -365,8 +366,7 @@ function SegmentButton({
 
 const styles = StyleSheet.create({
   container: {
-    ...(Platform.OS !== 'web' && { flex: 1 }),
-    ...(Platform.OS === 'web' && { height: '100vh', overflow: 'auto' }),
+    ...screenViewport,
     backgroundColor: colors.neutral[50],
   },
   webWrapper: {

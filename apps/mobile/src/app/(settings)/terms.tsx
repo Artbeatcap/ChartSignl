@@ -1,3 +1,4 @@
+import { screenViewport } from '../../theme/screenViewport';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -223,8 +224,7 @@ const WEB_MAX_WIDTH = 900;
 
 const styles = StyleSheet.create({
   container: {
-    ...(Platform.OS !== 'web' && { flex: 1 }),
-    ...(Platform.OS === 'web' && { height: '100vh', overflow: 'auto' }),
+    ...screenViewport,
     backgroundColor: colors.background,
   },
   webWrapper: {

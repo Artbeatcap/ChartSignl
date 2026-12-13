@@ -1,3 +1,4 @@
+import { screenViewport } from '../theme/screenViewport';
 import { useEffect, useMemo, useState } from 'react';
 import {
   View,
@@ -454,8 +455,7 @@ const WEB_MAX_WIDTH = 900;
 
 const styles = StyleSheet.create({
   container: {
-    ...(Platform.OS !== 'web' && { flex: 1 }),
-    ...(Platform.OS === 'web' && { height: '100vh', overflow: 'auto' }),
+    ...screenViewport,
     backgroundColor: colors.background,
   },
   webWrapper: {

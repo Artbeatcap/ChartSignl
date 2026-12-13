@@ -1,4 +1,4 @@
-import { clearHandoff, onboardingFields } from '../../lib/atlasHandoff';
+import { clearHandoff, onboardingFields, reserveCallbackChart } from '../../lib/atlasHandoff';
 import { useEffect, useRef, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -96,6 +96,7 @@ export default function AuthCallbackScreen() {
       handledRef.current = true;
       let callbackType: CallbackType = 'unknown';
       let providerErrorCode: string | null = null;
+      let releaseChart: (() => void) | undefined;
       try {
         let accessToken: string | null = null;
         let refreshToken: string | null = null;
@@ -150,6 +151,10 @@ export default function AuthCallbackScreen() {
 
         if (Platform.OS === 'web' && callbackType === 'recovery') clearHandoff();
 
+        if (Platform.OS === 'web' && callbackType === 'email_verification' && (authCode || accessToken)) {
+          releaseChart = reserveCallbackChart();
+        }
+
         if (authCode && !accessToken) {
           const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(authCode);
           if (exchangeError) {
@@ -187,6 +192,8 @@ export default function AuthCallbackScreen() {
           if (callbackType === 'email_verification') {
             const isVerified = !!session.user?.email_confirmed_at;
             if (isVerified) {
+              // Analyze will consume the chart after the success message.
+              releaseChart = undefined;
               trackVerificationSuccessOnce();
               setStatus('success');
               setMessage('Email verified successfully!');
@@ -239,6 +246,8 @@ export default function AuthCallbackScreen() {
       } catch (error) {
         console.error('Callback error:', error);
         await fail(error, callbackType);
+      } finally {
+        releaseChart?.();
       }
     };
 

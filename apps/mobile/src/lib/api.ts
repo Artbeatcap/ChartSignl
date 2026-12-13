@@ -139,12 +139,7 @@ export interface SubscriptionStatusResponse {
 }
 
 export async function getSubscriptionStatus(accessToken?: string | null): Promise<SubscriptionStatusResponse> {
-  try {
-    const result = await apiFetch('/api/subscription/status', {}, accessToken);
-    return result;
-  } catch (error) {
-    throw error;
-  }
+  return apiFetch<SubscriptionStatusResponse>('/api/subscription/status', {}, accessToken);
 }
 
 export interface CheckoutSessionResponse {

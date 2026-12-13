@@ -19,7 +19,7 @@ export default function ResetPasswordScreen() {
   const urlSuccess =
     (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.hash?.includes('password-reset-success')) ||
     params?.success === '1' ||
-    params?.success === true;
+    params?.success === 'true';
   const [resetSuccess, setResetSuccess] = useState(() => !!urlSuccess);
   const validationStartedRef = useRef(false);
 

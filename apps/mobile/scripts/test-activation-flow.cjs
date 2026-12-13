@@ -954,7 +954,7 @@ test('expired OTP code prompts resend without redirecting', async t => {
   const { routes } = mountVerifyEmail(t, {
     verifyOtp: async () => ({
       data: { session: null },
-      error: new Error('Token has expired or is invalid'),
+      error: new Error('Token has expired'),
     }),
   });
   await act(async () => {
@@ -1076,5 +1076,136 @@ test('real callback screen handles expired link codes without assuming OAuth or 
         act(() => root.unmount());
       }
     });
+  }
+});
+
+test('email link tab gets the owned chart exactly once despite cross-tab sign-in', t => {
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  const storage = () => {
+    const map = new Map();
+    return {
+      getItem: key => map.get(key) ?? null,
+      setItem: (key,value) => map.set(key,value),
+      removeItem: key => map.delete(key),
+    };
+  };
+  global.window = { localStorage: storage(), sessionStorage: storage(), setTimeout() {} };
+  const original = load('lib/atlasHandoff.ts');
+  const callback = load('lib/atlasHandoff.ts');
+  const now = Date.now();
+  const stage = () => {
+    original.rememberChart({symbol:'AAPL',interval:'3mo',analysis:null,prediction:null}, now);
+    original.sharePendingChart('owner', now);
+  };
+
+  stage();
+  callback.reserveCallbackChart(now);
+  assert.equal(original.consumeChart(now+1,'owner'), null);
+  assert.equal(callback.consumeChart(now+2,'another-user'), null);
+  assert.equal(callback.consumeChart(now+3,'owner')?.symbol, 'AAPL');
+  assert.equal(original.consumeChart(now+4,'owner'), null);
+
+  // Auth failures release immediately, and a stale cleanup cannot cancel a newer callback.
+  stage();
+  const failed = callback.reserveCallbackChart(now);
+  const newer = callback.reserveCallbackChart(now+1);
+  failed();
+  assert.equal(original.consumeChart(now+2,'owner'), null);
+  newer();
+  assert.equal(original.consumeChart(now+3,'owner')?.symbol, 'AAPL');
+
+  // A closed tab cannot block future reads indefinitely or extend the chart lifetime.
+  stage();
+  callback.reserveCallbackChart(now);
+  assert.equal(original.consumeChart(now+30_000,'owner')?.symbol, 'AAPL');
+  stage();
+  callback.reserveCallbackChart(now+19*60_000+59_000);
+  assert.equal(callback.consumeChart(now+20*60_000,'owner'), null);
+});
+
+test('a delayed timer cannot cancel a newer resend deadline in a different tab', async t => {
+  const original = global.window;
+  t.after(() => { global.window = original; });
+  let now = 100_000;
+  let sends = 0;
+  const timers = [];
+  const storage = new Map();
+  global.window = { localStorage: {
+    getItem: k => storage.get(k) ?? null,
+    setItem: (k,v) => storage.set(k,v),
+    removeItem: k => storage.delete(k),
+  } };
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(global, 'setTimeout', fn => timers.push(fn));
+  function tab() {
+    return load('lib/verificationResend.ts', {
+      zustand: require('zustand'),
+      'react-native': { Platform: { OS: 'web' } },
+      '@react-native-async-storage/async-storage': {},
+      './atlasHandoff': { confirmationRedirect: () => ({}) },
+      './supabase': { supabase: { auth: { resend: async () => { sends++; return { error: null }; } } } },
+    });
+  }
+  const email = 'pending@example.test';
+  tab().verificationSent(email);
+  now += 61_000;
+  assert.equal(await tab().resendVerification(email), true);
+  now += 3_000;
+  timers[0]();
+  await Promise.resolve();
+  assert.equal(await tab().hydrateResendCooldown(email), 57);
+  assert.equal(await tab().resendVerification(email), false);
+  assert.equal(sends, 1);
+});
+
+test('Enter and a verify tap submit once and block simultaneous resend', async t => {
+  let finish;
+  let sends = 0;
+  const result = new Promise(resolve => { finish = resolve; });
+  const { verifyCalls, effects } = mountVerifyEmail(t, {
+    verifyOtp: () => result,
+    resendVerification: async () => { sends++; return true; },
+  });
+  const input = () => find('TextInput', p => p.testID === 'verify-email-otp-input');
+  act(() => input().onChangeText('00001234'));
+  const enter = input().onSubmitEditing;
+  const tap = find('Button', p => p.title === 'Verify code').onPress;
+  const resend = find('TouchableOpacity', p => p.testID === 'verify-email-resend').onPress;
+  await act(async () => { enter(); void tap(); await resend(); });
+  assert.equal(verifyCalls.length, 1);
+  assert.equal(effects.filter(x => x === 'otp_submit').length, 1);
+  assert.equal(sends, 0);
+  assert.equal(input().editable, false);
+  await act(async () => { finish({ data: {}, error: new Error('Token has expired or is invalid') }); });
+  assert.equal(input().editable, true);
+  find('Text', p => String(p.children).includes('may be incorrect or expired'));
+});
+
+test('failed resend keeps a typed code and successful resend clears it', async t => {
+  let attempts = 0;
+  mountVerifyEmail(t, {
+    resendVerification: async () => {
+      if (!attempts++) throw new Error('Failed to fetch');
+      return true;
+    },
+  });
+  const input = () => find('TextInput', p => p.testID === 'verify-email-otp-input');
+  const resend = () => find('TouchableOpacity', p => p.testID === 'verify-email-resend').onPress();
+  act(() => input().onChangeText('00001234'));
+  await act(async () => { await resend(); });
+  assert.equal(input().value, '00001234');
+  find('Text', p => String(p.children).includes('internet connection'));
+  await act(async () => { await resend(); });
+  assert.equal(input().value, '');
+  assert.equal(find('Button', p => p.title === 'Verify code').disabled, true);
+});
+
+test('OTP feedback distinguishes rate limits and does not expose raw provider details', () => {
+  const { verificationErrorMessage: message } = load('lib/emailOtp.ts');
+  assert.match(message({status:429, message:'Invalid OTP'}, 'verify'), /Too many attempts/);
+  assert.match(message(new Error('Network request failed'), 'verify'), /internet connection/);
+  for (const action of ['verify','resend']) {
+    assert.doesNotMatch(message(new Error('Internal 01234567 fixture@example.test'), action), /01234567|@|Internal/);
   }
 });

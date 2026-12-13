@@ -1,3 +1,4 @@
+import { screenViewport } from '../../theme/screenViewport';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
@@ -13,10 +14,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams, useRootNavigationState } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import type { PurchasesOffering, PurchasesPackage } from 'react-native-purchases';
 import { Card, Button } from '../index';
 import { useAuthStore } from '../../store/authStore';
-import { subscriptionService } from '../../services/subscription.service';
+import { subscriptionService, type SubscriptionOfferings } from '../../services/subscription.service';
 import * as api from '../../lib/api';
 import { colors, typography, spacing, borderRadius, shadows } from '../../theme';
 import { MARKET_DATA_DELAY_MINUTES } from '@chartsignl/core';
@@ -104,8 +104,9 @@ export default function PremiumScreen() {
   const navigationState = useRootNavigationState();
   const params = useLocalSearchParams<{ success?: string; canceled?: string }>();
   const { refreshSubscription, user, isPremium, session, isInitialized, isLoading: authLoading } = useAuthStore();
-  const [offerings, setOfferings] = useState<PurchasesOffering | null>(null);
-  const [selectedPackage, setSelectedPackage] = useState<PurchasesPackage | null>(null);
+  type Offering = NonNullable<SubscriptionOfferings['current']>;
+  const [offerings, setOfferings] = useState<Offering | null>(null);
+  const [selectedPackage, setSelectedPackage] = useState<Offering['availablePackages'][number] | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isPurchasing, setIsPurchasing] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
@@ -308,7 +309,7 @@ export default function PremiumScreen() {
       setIsPurchasing(true);
       const result = await subscriptionService.purchaseSubscription(
         selectedPackage,
-        user.id,
+        currentUser.id,
         session?.access_token ?? undefined
       );
       if (result.success) {
@@ -755,8 +756,7 @@ const WEB_MAX_WIDTH = 900;
 
 const styles = StyleSheet.create({
   container: {
-    ...(Platform.OS !== 'web' && { flex: 1 }),
-    ...(Platform.OS === 'web' && { height: '100vh', overflow: 'auto' }),
+    ...screenViewport,
     backgroundColor: colors.background,
   },
   webWrapper: {

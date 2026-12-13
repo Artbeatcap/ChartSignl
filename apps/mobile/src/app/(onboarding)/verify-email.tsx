@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -29,6 +29,7 @@ import {
   isCompleteOtp,
   isEmailOtpUiEnabled,
   normalizeOtpInput,
+  verificationErrorMessage,
 } from '../../lib/emailOtp';
 import { supabase } from '../../lib/supabase';
 import { colors, typography, spacing, borderRadius } from '../../theme';
@@ -59,6 +60,9 @@ export default function VerifyEmailScreen() {
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
   const otpUiEnabled = isEmailOtpUiEnabled();
+  // Press and Enter can fire before React has committed the disabled state.
+  const requestBusy = useRef(false);
+  const resendDisabled = resendCooldown > 0 || isResending || isVerifyingOtp;
 
   useEffect(() => {
     trackJourney('verification_screen_view');
@@ -117,16 +121,20 @@ export default function VerifyEmailScreen() {
   }, [user?.id, user?.email, isEmailVerified]);
 
   const handleResend = async () => {
-    if (!email) return;
+    if (!email || resendDisabled || requestBusy.current) return;
+    requestBusy.current = true;
     setResendError(null);
     try {
       if (await resendVerification(email)) {
+        setOtp('');
+        setOtpError(null);
         setShowResendSuccess(true);
         trackJourney('verification_resend');
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not resend email.';
-      setResendError(message);
+      setResendError(verificationErrorMessage(error, 'resend'));
+    } finally {
+      requestBusy.current = false;
     }
   };
 
@@ -179,7 +187,9 @@ export default function VerifyEmailScreen() {
   };
 
   const handleVerifyOtp = async () => {
-    if (!otpUiEnabled || !email || !isCompleteOtp(otp)) return;
+    if (!otpUiEnabled || !email || !isCompleteOtp(otp) || isResending || requestBusy.current) return;
+    requestBusy.current = true;
+    setResendError(null);
     setOtpError(null);
     setIsVerifyingOtp(true);
     trackJourney('otp_submit');
@@ -200,16 +210,9 @@ export default function VerifyEmailScreen() {
       }
       setOtpError('Code accepted but no session was created. Try the email link, or sign in.');
     } catch (error) {
-      const raw = error instanceof Error ? error.message : 'Invalid or expired code.';
-      const lower = raw.toLowerCase();
-      if (/expired|otp_expired/.test(lower)) {
-        setOtpError('This code expired. Resend the email and enter the newest 8-digit code.');
-      } else if (/invalid|token|otp/.test(lower)) {
-        setOtpError('That code is incorrect. Check the newest email, or paste the full 8-digit code.');
-      } else {
-        setOtpError(raw);
-      }
+      setOtpError(verificationErrorMessage(error, 'verify'));
     } finally {
+      requestBusy.current = false;
       setIsVerifyingOtp(false);
     }
   };
@@ -277,7 +280,7 @@ export default function VerifyEmailScreen() {
                 maxLength={EMAIL_OTP_LENGTH * 4}
                 placeholder="00000000"
                 placeholderTextColor={colors.neutral[400]}
-                editable={!isVerifyingOtp}
+                editable={!isVerifyingOtp && !isResending}
                 onSubmitEditing={() => {
                   if (isCompleteOtp(otp)) void handleVerifyOtp();
                 }}
@@ -286,7 +289,7 @@ export default function VerifyEmailScreen() {
               <Button
                 title={isVerifyingOtp ? 'Verifying…' : 'Verify code'}
                 onPress={handleVerifyOtp}
-                disabled={!isCompleteOtp(otp) || isVerifyingOtp}
+                disabled={!isCompleteOtp(otp) || isVerifyingOtp || isResending}
                 size="lg"
                 style={styles.primaryButton}
               />
@@ -321,10 +324,10 @@ export default function VerifyEmailScreen() {
             <TouchableOpacity
               testID="verify-email-resend"
               accessibilityRole="button"
-              accessibilityState={{ disabled: resendCooldown > 0 || isResending }}
-              style={[styles.resendButton, (resendCooldown > 0 || isResending) && styles.resendDisabled]}
+              accessibilityState={{ disabled: resendDisabled }}
+              style={[styles.resendButton, resendDisabled && styles.resendDisabled]}
               onPress={handleResend}
-              disabled={resendCooldown > 0 || isResending}
+              disabled={resendDisabled}
             >
               {isResending ? (
                 <ActivityIndicator size="small" color={colors.primary[600]} />

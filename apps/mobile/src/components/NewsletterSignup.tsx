@@ -67,7 +67,8 @@ export function NewsletterSignup({ variant, style }: NewsletterSignupProps) {
     return (
       <View
         style={[isHero ? styles.heroWrap : styles.footerWrap, style]}
-        accessibilityRole="status"
+        role="status"
+        accessibilityLiveRegion="polite"
       >
         <Text style={isHero ? styles.successHero : styles.successFooter}>{SUCCESS_COPY}</Text>
       </View>
@@ -137,7 +138,6 @@ export function NewsletterSignup({ variant, style }: NewsletterSignupProps) {
         onChangeText={setWebsite}
         nativeID={`${source}-website`}
         autoComplete="off"
-        // @ts-expect-error web-only; ignored on native
         tabIndex={-1}
         caretHidden
         style={styles.honeypot}

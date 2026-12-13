@@ -13,12 +13,48 @@ const intervals = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y']);
 
 type Store = 'sessionStorage' | 'localStorage';
 const maxSize = 256_000;
+const callbackKey = 'cs:guest-chart-callback:v1';
+const callbackGraceMs = 30_000;
+let activeCallback: string | undefined;
+
+// A verified session is broadcast to the original signup tab before the link
+// tab finishes navigating. Give the latter first use of this one snapshot.
+// This marker stores only timing and a random tab ID. It never grants access.
+export function reserveCallbackChart(now = Date.now()): () => void {
+  const shared = readSnapshot('localStorage', now);
+  if (!shared) return () => {};
+  try {
+    const marker = JSON.stringify({
+      saved: shared.saved, until: now + callbackGraceMs, tab: Math.random().toString(36).slice(2),
+    });
+    window.localStorage.setItem(callbackKey, marker);
+    activeCallback = marker;
+    return () => {
+      if (activeCallback === marker) activeCallback = undefined;
+      try {
+        if (window.localStorage.getItem(callbackKey) === marker) window.localStorage.removeItem(callbackKey);
+      } catch { /* Best effort. A closed tab cannot hold the chart indefinitely. */ }
+    };
+  } catch { return () => {}; }
+}
+
+function reservedElsewhere(saved: number, now: number) {
+  try {
+    const raw = window.localStorage.getItem(callbackKey);
+    if (!raw || raw === activeCallback) return false;
+    const marker = JSON.parse(raw);
+    return marker.saved === saved && Number.isFinite(marker.until) &&
+      marker.until > now && marker.until <= now + callbackGraceMs;
+  } catch { return false; }
+}
 
 function remove(store: Store) {
   try { window[store].removeItem(key); } catch { /* Storage unavailable. */ }
 }
 
 export function clearHandoff() {
+  activeCallback = undefined;
+  try { window.localStorage.removeItem(callbackKey); } catch { /* Storage unavailable. */ }
   remove('sessionStorage');
   remove('localStorage');
 }
@@ -96,7 +132,10 @@ export function peekChart(now = Date.now(), userId?: string): Snapshot | null {
 }
 
 export function consumeChart(now = Date.now(), userId?: string): Snapshot | null {
-  const chart = peekChart(now, userId);
+  const shared = readSnapshot('localStorage', now);
+  if (shared && shared.owner === userId && reservedElsewhere(shared.saved, now)) return null;
+  const chart = shared && shared.owner === userId
+    ? shared.chart : readSnapshot('sessionStorage', now)?.chart ?? null;
   if (chart) clearHandoff();
   return chart;
 }

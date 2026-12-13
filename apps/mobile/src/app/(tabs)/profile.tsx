@@ -747,7 +747,7 @@ const styles = StyleSheet.create({
   upgradeTitle: {
     ...typography.headingMd,
     color: colors.primary[900],
-    marginBottom: spacing.xxs,
+    marginBottom: spacing.xs / 2,
   },
   upgradeSubtitle: {
     ...typography.bodySm,
