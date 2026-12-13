@@ -44,7 +44,8 @@ if (html.includes('name="robots"')) {
 // Skip password reset, deletion and other standalone utility documents.
 if (analytics) fs.writeFileSync(path.join(distDir, analytics.filename), analytics.source);
 const tag = analytics ? '<script src="/' + analytics.filename + '"></script>' : '';
-for (const file of ['index.html', 'landing.html', 'home.html', 'privacy.html',
+const stockPages = require('./build-stock-guides.cjs')(distDir);
+for (const file of [...stockPages, 'index.html', 'landing.html', 'home.html', 'privacy.html',
   'ai-support-resistance-levels.html', 'how-to-find-support-and-resistance.html']) {
   const target = path.join(distDir, file);
   const html = fs.readFileSync(target, 'utf8')

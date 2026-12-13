@@ -19,6 +19,7 @@ function install(token, endpoint) {
     ['/', 'landing'], ['/home', 'home'], ['/analyze', 'analyze'], ['/account', 'account'],
     ['/verify-email', 'verify'], ['/premium', 'premium'], ['/history', 'history'],
     ['/alerts', 'alerts'], ['/profile', 'profile'],
+    ['/stocks/aapl', 'aapl_guide'], ['/stocks/nvda', 'nvda_guide'],
     ['/ai-support-resistance-levels', 'levels'], ['/how-to-find-support-and-resistance', 'guide'],
   ]);
   let page, last, panel;
@@ -92,7 +93,7 @@ function install(token, endpoint) {
     const settings = document.getElementById('cs-privacy-settings');
     if (settings) settings.replaceChildren();
     const mount = document.getElementById('cs-analytics-slot');
-    if (!settings && (state || !['landing','analyze','home','guide','levels'].includes(page))) return;
+    if (!settings && (state || !['landing','analyze','home','guide','levels','aapl_guide','nvda_guide'].includes(page))) return;
     if (page === 'analyze' && !mount) return;
     panel = document.createElement('aside');
     panel.setAttribute('aria-label', 'Optional analytics');
