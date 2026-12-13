@@ -12,6 +12,7 @@ import {
 import {
   POSTHOG_NOT_CONNECTED,
   type ActivityMetrics,
+  type GuestQuotaMetrics,
   type AppAndWebsite,
   type AuthMethodBreakdown,
   type Metric,
@@ -660,73 +661,55 @@ export async function collectUsageReport(
   return { users, activity, signupConversions, guestQuota, appAndWebsite };
 }
 
-async function countGuestEvents(
-  client: SupabaseClient,
-  eventType: string,
-  start: Date,
-  end: Date,
-  matchKind?: string
-): Promise<number> {
-  let query = client
-    .from('guest_quota_events')
-    .select('id', { count: 'exact', head: true })
-    .eq('event_type', eventType)
-    .gte('created_at', start.toISOString())
-    .lt('created_at', end.toISOString());
-  if (matchKind) query = query.eq('match_kind', matchKind);
-  const { count, error } = await query;
-  if (error) {
-    // Missing table or query failure → unavailable (never a silent zero).
-    throw new Error(`guest_quota_events: ${error.message}`);
-  }
-  return count ?? 0;
-}
+// Production migration 20261213060739. An empty table cannot tell us when tracking began.
+const GUEST_EVENTS_START = Date.parse('2026-12-13T06:07:39Z');
 
-async function collectGuestQuotaMetrics(
+export async function collectGuestQuotaMetrics(
   client: SupabaseClient,
   window: UsageWindow
-): Promise<import('./types.js').GuestQuotaMetrics> {
-  const metric = async (
-    eventType: string,
-    matchKind?: string
-  ): Promise<Metric> => {
-    try {
-      const value = await countGuestEvents(client, eventType, window.start, window.end, matchKind);
-      const prior = await countGuestEvents(
-        client,
-        eventType,
-        window.priorStart,
-        window.priorEnd,
-        matchKind
-      );
-      return ok(value, prior);
-    } catch (err) {
-      return fail(errorMessage(err));
-    }
-  };
+): Promise<GuestQuotaMetrics> {
+  const eventCoverage = window.end.getTime() <= GUEST_EVENTS_START ? 'before'
+    : window.start.getTime() < GUEST_EVENTS_START ? 'partial'
+    : window.priorStart.getTime() < GUEST_EVENTS_START ? 'first_full_week'
+    : 'full';
 
-  const [
-    successfulAnalyses,
-    matchCookieOnly,
-    matchIpOnly,
-    matchBoth,
-    blockedAnalyzeRequests,
-    lockedSignupCtaClicks,
-  ] = await Promise.all([
-    metric('success'),
-    metric('quota_match', 'cookie'),
-    metric('quota_match', 'ip'),
-    metric('quota_match', 'both'),
+  // One guest_usage insert is required for each successful run. Event writes are
+  // best effort and began later. Never add their success rows to the ledger.
+  const metric = (event?: 'blocked_analyze' | 'locked_cta', kind?: 'cookie' | 'ip' | 'both') =>
+    attempt(async () => {
+      if (event && eventCoverage === 'before') return fail('Tracking had not started');
+      const column = event ? 'created_at' : 'last_used_at';
+      const count = (start: Date, end: Date) => {
+        const filters: Filter[] = [
+          { op: 'gte', column, value: start.toISOString() },
+          { op: 'lt', column, value: end.toISOString() },
+        ];
+        if (event) filters.push({ op: 'eq', column: 'event_type', value: event });
+        if (kind) filters.push({ op: 'eq', column: 'match_kind', value: kind });
+        return exactCount(client, event ? 'guest_quota_events' : 'guest_usage', filters);
+      };
+      const value = await count(window.start, window.end);
+      if (event && eventCoverage !== 'full') return ok(value);
+      return ok(value, await count(window.priorStart, window.priorEnd));
+    });
+
+  // Both events already carry their own reason. Legacy quota_match rows may
+  // describe either action, including two different actions by the same visitor.
+  const [successfulAnalyses, blockedAnalyzeRequests, matchCookieOnly, matchIpOnly, matchBoth,
+    lockedSignupCtaClicks, lockedCtaCookieOnly, lockedCtaIpOnly, lockedCtaBoth] = await Promise.all([
+    metric(),
     metric('blocked_analyze'),
+    metric('blocked_analyze', 'cookie'),
+    metric('blocked_analyze', 'ip'),
+    metric('blocked_analyze', 'both'),
     metric('locked_cta'),
+    metric('locked_cta', 'cookie'),
+    metric('locked_cta', 'ip'),
+    metric('locked_cta', 'both'),
   ]);
 
   return {
-    successfulAnalyses,
-    matchCookieOnly,
-    matchIpOnly,
-    matchBoth,
-    blockedAnalyzeRequests,
-    lockedSignupCtaClicks,
+    eventCoverage, successfulAnalyses, blockedAnalyzeRequests, matchCookieOnly, matchIpOnly, matchBoth,
+    lockedSignupCtaClicks, lockedCtaCookieOnly, lockedCtaIpOnly, lockedCtaBoth,
   };
 }

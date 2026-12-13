@@ -41,14 +41,16 @@ export function classifyAuthMethod(input: AuthMethodInput): AuthMethod {
       const at = Date.parse(String(row.createdAt || ''));
       return Number.isFinite(at);
     });
-    if (dated.length > 0) {
+    // A later-linked provider may be the only one carrying a timestamp.
+    // Fall back to the same provider rules as undated identities in that case.
+    if (dated.length === identities.length) {
       dated.sort(
         (a, b) =>
           Date.parse(String(a.createdAt)) - Date.parse(String(b.createdAt))
       );
       return methodFromProvider(String(dated[0].provider));
     }
-    // No timestamps: do not prefer Google/Apple over email when both exist.
+    // Incomplete timestamps cannot establish a reliable order.
     const providers = identities.map((row) =>
       String(row.provider || '').trim().toLowerCase()
     );

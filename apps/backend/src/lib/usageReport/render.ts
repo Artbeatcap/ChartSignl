@@ -72,6 +72,34 @@ export function labeledConversionRates(data: UsageReportData): LabeledRate[] {
   ];
 }
 
+function guestMetricRows(guest: UsageReportData['guestQuota']): LabeledMetric[] {
+  const runs = { label: 'Successful guest analyses', metric: guest.successfulAnalyses };
+  if (guest.eventCoverage === 'before') return [runs];
+  return [
+    runs,
+    { label: 'Blocked analysis requests', metric: guest.blockedAnalyzeRequests },
+    { label: 'Blocked by cookie only', metric: guest.matchCookieOnly },
+    { label: 'Blocked by IP only', metric: guest.matchIpOnly },
+    { label: 'Blocked by both', metric: guest.matchBoth },
+    { label: 'Signup clicks while locked', metric: guest.lockedSignupCtaClicks },
+    { label: 'Clicks after cookie-only lock', metric: guest.lockedCtaCookieOnly },
+    { label: 'Clicks after IP-only lock', metric: guest.lockedCtaIpOnly },
+    { label: 'Clicks after both matched', metric: guest.lockedCtaBoth },
+  ];
+}
+
+function guestCoverageNote(coverage: UsageReportData['guestQuota']['eventCoverage']): string {
+  if (coverage === 'before') return 'Tracking for blocked requests and signup clicks had not started this week.';
+  const actions = 'One visitor can make multiple requests and clicks. These counts can overlap.';
+  if (coverage === 'partial') {
+    return 'Successful analyses cover the full week. Block and click tracking started Dec 13 at 1:07 a.m. ET. ' + actions;
+  }
+  if (coverage === 'first_full_week') {
+    return 'Last week had partial tracking, so blocks and clicks have no weekly comparison. ' + actions;
+  }
+  return actions;
+}
+
 export function labeledMetrics(data: UsageReportData): LabeledMetric[] {
   // When cohort collection fails, auth/timing breakdowns must show unavailable — not 0.
   const authOr = (value: number): Metric =>
@@ -141,12 +169,7 @@ export function labeledMetrics(data: UsageReportData): LabeledMetric[] {
       label: 'Email unconfirmed',
       metric: authOr(data.signupConversions.emailVerificationTiming.unconfirmed),
     },
-    { label: 'Guest analyses success', metric: data.guestQuota.successfulAnalyses },
-    { label: 'Guest quota match cookie-only', metric: data.guestQuota.matchCookieOnly },
-    { label: 'Guest quota match IP-only', metric: data.guestQuota.matchIpOnly },
-    { label: 'Guest quota match both', metric: data.guestQuota.matchBoth },
-    { label: 'Guest analyze blocked', metric: data.guestQuota.blockedAnalyzeRequests },
-    { label: 'Guest locked CTA clicks', metric: data.guestQuota.lockedSignupCtaClicks },
+    ...guestMetricRows(data.guestQuota),
     { label: 'Analyses', metric: data.activity.analyses },
     { label: 'Analyses per active user', metric: data.activity.analysesPerActiveUser, decimals: 2 },
     { label: 'Active push tokens, Android', metric: data.activity.pushAndroid },
@@ -294,16 +317,8 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
       'Email unconfirmed',
     ].includes(row.label)
   );
-  const guestRows = rows.filter((row) =>
-    [
-      'Guest analyses success',
-      'Guest quota match cookie-only',
-      'Guest quota match IP-only',
-      'Guest quota match both',
-      'Guest analyze blocked',
-      'Guest locked CTA clicks',
-    ].includes(row.label)
-  );
+  const guestRows = guestMetricRows(data.guestQuota);
+  const guestNote = guestCoverageNote(data.guestQuota.eventCoverage);
   const activityRows = rows.filter((row) =>
     [
       'Analyses',
@@ -344,6 +359,7 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
         ${sectionTable('Users', userRows)}
         ${mixedSectionTable('Signup conversions', conversionRows, rates)}
         ${sectionTable('Guest quota', guestRows)}
+        <tr><td style="padding:8px 28px 0;font-family:${FONT};font-size:13px;line-height:1.5;color:${MUTED};">${escapeHtml(guestNote)}</td></tr>
         ${sectionTable('Activity', activityRows)}
         ${appSection}
         <tr><td style="padding:18px 28px 28px 28px;font-family:${FONT};font-size:12px;line-height:1.5;color:${MUTED};">
@@ -392,6 +408,7 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
   }
   textLines.push('');
   writeSection('Guest quota', guestRows);
+  textLines.push(guestNote, '');
   writeSection('Activity', activityRows);
   textLines.push('App and website');
   if (data.appAndWebsite.connected) {

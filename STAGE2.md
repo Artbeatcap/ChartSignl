@@ -21,11 +21,12 @@ Failed cohort collection renders auth/timing rows as **unavailable**, never sile
 
 - Migration `supabase/migrations/20261213020000_guest_quota_events.sql` — aggregate events only (no IP, cookie, email, token).
 - `POST /api/analyze-guest` records `blocked_analyze` + `quota_match` on real 429s.
-- `POST /api/analyze-guest/locked-cta` classifies cookie / IP / both and records `locked_cta` (+ `quota_match` when locked) so IP-only visitors who never POST analyze are still measured.
+- `POST /api/analyze-guest/locked-cta` classifies cookie / IP / both and records `locked_cta` only for a confirmed lock so IP-only visitors who never POST analyze are still measured.
 - `GET /api/analyze-guest` status checks do **not** emit block events.
 - Telemetry failures never turn a 429 into a 500 or block signup CTAs.
 - Single `inspectGuestQuota` round-trip for remaining + match kind.
-- Weekly report section **Guest quota**. Missing `guest_quota_events` table → unavailable (not zero).
+- The weekly report counts completed runs from `guest_usage.last_used_at`, one row per successful run. Blocked requests and locked signup clicks use their own event rows and separate match reasons. The `matchCookieOnly`, `matchIpOnly` and `matchBoth` fields describe blocked requests. The `lockedCta*` fields describe clicks. These are action counts and can overlap across visitors.
+- Block and click tracking began at the production migration on Dec 13, 2026 at 06:07:39 UTC. Earlier reports omit those rows. Comparisons resume when both weeks are fully tracked. A missing count or query error during coverage renders unavailable.
 
 ### Unchanged
 

@@ -50,12 +50,18 @@ export interface VerificationTimeBreakdown {
 }
 
 export interface GuestQuotaMetrics {
+  /** Coverage of block and click telemetry. Completed runs use the older usage ledger. */
+  eventCoverage: 'before' | 'partial' | 'first_full_week' | 'full';
   successfulAnalyses: Metric;
+  /** Quota reasons for blocked requests only. Never sum these with signup clicks. */
   matchCookieOnly: Metric;
   matchIpOnly: Metric;
   matchBoth: Metric;
   blockedAnalyzeRequests: Metric;
   lockedSignupCtaClicks: Metric;
+  lockedCtaCookieOnly: Metric;
+  lockedCtaIpOnly: Metric;
+  lockedCtaBoth: Metric;
 }
 
 /** Eligible signup cohort for the reported Eastern week. Operational totals stay separate. */

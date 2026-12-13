@@ -57,6 +57,6 @@ export function classifyVerificationTime(
   if (delta < 0) return 'unconfirmed';
   if (delta < FIVE_MIN) return 'under_5m';
   if (delta < TWENTY_MIN) return 'from_5m_to_20m';
-  if (delta < DAY) return 'from_20m_to_24h';
+  if (delta <= DAY) return 'from_20m_to_24h';
   return 'over_24h';
 }

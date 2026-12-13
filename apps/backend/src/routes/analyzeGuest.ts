@@ -80,21 +80,10 @@ analyzeGuestRoute.post('/locked-cta', async (c) => {
   try {
     const identity = resolveGuestIdentity(c);
     attachGuestCookie(c, identity.guestKey);
-    let matchKind: GuestMatchKind = 'none';
-    try {
-      const inspected = await inspectGuestQuota({
-        guestKey: identity.guestKey,
-        ipHash: identity.ipHash,
-      });
-      matchKind = inspected.matchKind;
-      // Only count a quota_match when the visitor is actually locked.
-      if (inspected.remaining === 0 && matchKind !== 'none') {
-        safeRecord('quota_match', matchKind);
-      }
-    } catch (err) {
-      console.error('[Guest] locked-cta inspect error:', err);
-    }
-    safeRecord('locked_cta', matchKind === 'none' ? null : matchKind);
+    const { remaining, matchKind } = await inspectGuestQuota(identity);
+    // A stale browser lock or failed lookup is not evidence of a denied request.
+    // Keep the click's reason on the click itself, separate from real 429s.
+    if (remaining === 0 && matchKind !== 'none') safeRecord('locked_cta', matchKind);
     return c.json({ success: true });
   } catch (error) {
     console.error('[Guest] locked-cta error:', error);

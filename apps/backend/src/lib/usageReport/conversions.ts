@@ -178,13 +178,12 @@ export function cohortForPeriod(
     signups += 1;
     signupBy[method] += 1;
 
+    if (member.confirmedAt) parseInstant(member.confirmedAt, 'confirmed_at');
     const bucket = classifyVerificationTime(member.createdAt, member.confirmedAt, end.getTime());
-    // Time buckets are for email/password cohort clarity; OAuth counts as confirmed immediately.
-    if (method === 'email') {
-      timing[bucket] += 1;
-    }
+    if (method === 'email') timing[bucket] += 1;
 
-    if (member.confirmedAt && parseInstant(member.confirmedAt, 'confirmed_at') < end.getTime()) {
+    // Apply the same timestamp bounds to the funnel, auth totals and timing buckets.
+    if (bucket !== 'unconfirmed') {
       confirmed += 1;
       confirmedBy[method] += 1;
       const firstSave = firstSaveAfterConfirm(member, saveRows, end);

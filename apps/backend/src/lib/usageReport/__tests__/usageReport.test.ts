@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import '../../__tests__/setupEnv.ts';
-import { collectPosthog } from '../collect.js';
+import { createClient } from '@supabase/supabase-js';
+import { collectGuestQuotaMetrics, collectPosthog } from '../collect.js';
 import {
   buildSignupConversions,
   formatConversionRate,
@@ -48,7 +49,11 @@ function emptyTiming(): UsageReportData['signupConversions']['emailVerificationT
 
 function emptyGuestQuota(): UsageReportData['guestQuota'] {
   return {
+    eventCoverage: 'partial',
     successfulAnalyses: metric(0, 0),
+    lockedCtaCookieOnly: metric(0),
+    lockedCtaIpOnly: metric(0),
+    lockedCtaBoth: metric(0),
     matchCookieOnly: metric(0, 0),
     matchIpOnly: metric(0, 0),
     matchBoth: metric(0, 0),
@@ -166,11 +171,11 @@ await test('failed signup cohort renders auth and timing as unavailable, not zer
 
 await test('failed guest quota metrics render unavailable instead of zero', () => {
   const data = sample();
-  data.guestQuota.successfulAnalyses = { ok: false, error: 'guest_quota_events: missing' };
+  data.guestQuota.successfulAnalyses = { ok: false, error: 'guest_usage: missing' };
   data.guestQuota.matchIpOnly = { ok: false, error: 'guest_quota_events: missing' };
   const rendered = renderUsageReport(data, reportedWeek);
-  assert.match(rendered.text, /Guest analyses success: unavailable — guest_quota_events: missing/);
-  assert.match(rendered.text, /Guest quota match IP-only: unavailable — guest_quota_events: missing/);
+  assert.match(rendered.text, /Successful guest analyses: unavailable — guest_usage: missing/);
+  assert.match(rendered.text, /Blocked by IP only: unavailable — guest_quota_events: missing/);
 });
 
 await test('PostHog unset says not connected and is not a failed metric', async () => {
@@ -311,9 +316,13 @@ await test('signup conversion text and html include counts with denominators', (
     },
   };
   data.guestQuota = {
+    eventCoverage: 'full',
     successfulAnalyses: metric(6, 4),
+    lockedCtaCookieOnly: metric(0, 0),
+    lockedCtaIpOnly: metric(2, 0),
+    lockedCtaBoth: metric(0, 0),
     matchCookieOnly: metric(1, 0),
-    matchIpOnly: metric(2, 1),
+    matchIpOnly: metric(1, 1),
     matchBoth: metric(1, 0),
     blockedAnalyzeRequests: metric(3, 1),
     lockedSignupCtaClicks: metric(2, 0),
@@ -328,8 +337,8 @@ await test('signup conversion text and html include counts with denominators', (
   assert.match(rendered.text, /Google confirmed: 1/);
   assert.match(rendered.text, /Email unconfirmed: 2/);
   assert.match(rendered.text, /Guest quota/);
-  assert.match(rendered.text, /Guest analyses success: 6 \(\+2\)/);
-  assert.match(rendered.text, /Guest analyze blocked: 3 \(\+2\)/);
+  assert.match(rendered.text, /Successful guest analyses: 6 \(\+2\)/);
+  assert.match(rendered.text, /Blocked analysis requests: 3 \(\+2\)/);
   assert.match(rendered.html, /Signup conversions/);
   assert.match(rendered.html, /Guest quota/);
   assert.match(rendered.html, /2 \/ 4 \(50%\)/);
@@ -553,5 +562,120 @@ await test('claim failure cannot mark a previously sent report failed', async ()
   assert.deepEqual(store.rows.get('2026-W50'), { status: 'sent' });
 });
 
+
+
+// PostgREST counts are simulated at the HTTP boundary. No credentials or network calls.
+type GuestFixture = { at: string; action?: string; kind?: string };
+function guestClient(rows: GuestFixture[], missing?: string) {
+  return createClient('https://fixture.invalid', 'test-only', {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: {
+      fetch: async (input, init) => {
+        assert.equal(init?.method, 'HEAD');
+        const url = new URL(String(input));
+        assert.equal(url.searchParams.get('select'), 'id');
+        const ledger = url.pathname.endsWith('/guest_usage');
+        const time = ledger ? 'last_used_at' : 'created_at';
+        const [from, until] = url.searchParams.getAll(time);
+        assert.ok(from.startsWith('gte.') && until.startsWith('lt.'));
+        const match = (field: string, value?: string) =>
+          !url.searchParams.has(field) || url.searchParams.get(field) === 'eq.' + value;
+        const count = rows.filter(r =>
+          ledger === !r.action && r.at >= from.slice(4) && r.at < until.slice(3) &&
+          match('event_type', r.action) && match('match_kind', r.kind)
+        ).length;
+        if (missing && url.pathname.endsWith('/' + missing)) return new Response(null, {status: 200});
+        return new Response(null, { headers: { 'Content-Range': '*/' + count } });
+      },
+    },
+  });
+}
+
+await test('launch week uses complete usage history, with separate blocks and locked clicks', async () => {
+  const at = '2026-12-13T07:00:00.000Z';
+  const client = guestClient([
+    { at: reportedWeek.priorStart.toISOString() },
+    { at: reportedWeek.start.toISOString() },
+    { at: '2026-12-09T12:00:00.000Z' },
+    { at: '2026-12-09T14:00:00.000Z' },
+    { at: '2026-12-12T16:00:00.000Z' },
+    { at: reportedWeek.end.toISOString() },
+    { at, action: 'success' },
+    { at, action: 'quota_match', kind: 'ip' },
+    { at, action: 'quota_match', kind: 'ip' },
+    { at, action: 'blocked_analyze', kind: 'ip' },
+    { at, action: 'locked_cta', kind: 'ip' },
+    { at, action: 'locked_cta', kind: 'cookie' },
+    { at: reportedWeek.end.toISOString(), action: 'blocked_analyze', kind: 'both' },
+  ]);
+  const g = await collectGuestQuotaMetrics(client, reportedWeek);
+  assert.equal(g.eventCoverage, 'partial');
+  assert.deepEqual(g.successfulAnalyses, metric(4, 1));
+  assert.deepEqual(g.blockedAnalyzeRequests, metric(1));
+  assert.deepEqual(g.matchIpOnly, metric(1));
+  assert.deepEqual(g.matchCookieOnly, metric(0));
+  assert.deepEqual(g.matchBoth, metric(0));
+  assert.deepEqual(g.lockedSignupCtaClicks, metric(2));
+  assert.deepEqual(g.lockedCtaIpOnly, metric(1));
+  assert.deepEqual(g.lockedCtaCookieOnly, metric(1));
+  const report = renderUsageReport({ ...sample(), guestQuota: g }, reportedWeek);
+  for (const body of [report.text, report.html]) {
+    assert.match(body, /Block and click tracking started Dec 13/);
+    assert.match(body, /Clicks after IP-only lock/);
+    assert.match(body, /Blocked by IP only/);
+  }
+  assert.match(report.text, /Successful guest analyses: 4 \(\+3\)/);
+  assert.match(report.text, /Blocked analysis requests: 1\n/);
+});
+
+await test('reports before tracking omit action rows without triggering a failure alert', async () => {
+  const period = usageWindow(new Date('2026-12-07T12:10:00Z'));
+  const guestQuota = await collectGuestQuotaMetrics(guestClient([]), period);
+  const data = { ...sample(), guestQuota };
+  assert.equal(guestQuota.eventCoverage, 'before');
+  assert.deepEqual(failedMetricNames(data), []);
+  const report = renderUsageReport(data, period);
+  for (const body of [report.text,report.html]) {
+    assert.match(body, /had not started/);
+    assert.doesNotMatch(body, /Blocked analysis requests|Signup clicks while locked|Data problems/);
+  }
+});
+
+await test('event comparisons resume only after two complete weeks', async () => {
+  const first = usageWindow(new Date('2026-12-21T12:10:00Z'));
+  const second = usageWindow(new Date('2026-12-28T12:10:00Z'));
+  const client = guestClient([{at:first.start.toISOString(),action:'blocked_analyze',kind:'both'}]);
+  const a = await collectGuestQuotaMetrics(client, first);
+  const b = await collectGuestQuotaMetrics(client, second);
+  assert.equal(a.eventCoverage, 'first_full_week');
+  assert.deepEqual(a.matchBoth, metric(1));
+  assert.equal(b.eventCoverage, 'full');
+  assert.deepEqual(b.matchBoth, metric(0,1));
+  assert.deepEqual(b.lockedCtaBoth, metric(0,0));
+});
+
+await test('missing count headers are unavailable and isolated by source', async () => {
+  for (const missing of ['guest_usage','guest_quota_events']) {
+    const g = await collectGuestQuotaMetrics(guestClient([],missing), reportedWeek);
+    assert.equal(g.successfulAnalyses.ok, missing !== 'guest_usage');
+    assert.equal(g.blockedAnalyzeRequests.ok, missing !== 'guest_quota_events');
+    assert.equal(g.lockedCtaIpOnly.ok, missing !== 'guest_quota_events');
+    const report = renderUsageReport({ ...sample(), guestQuota:g }, reportedWeek);
+    assert.match(report.text, /count returned null/);
+    assert.match(report.html, /Data problems/);
+  }
+});
+
+await test('pre-signup confirmations cannot count as verified, saved or alerted', () => {
+  const member = { id:'u', authMethod: 'email' as const, createdAt:'2026-12-08T13:00:00Z',
+    confirmedAt:'2026-12-08T12:59:59Z' };
+  const action = { userId:'u', createdAt:'2026-12-08T14:00:00Z' };
+  const c = buildSignupConversions([member], [action], [action], reportedWeek, new Set());
+  assert.equal(c.byAuthMethod.confirmed.email, 0);
+  assert.equal(c.emailVerificationTiming.unconfirmed, 1);
+  assert.deepEqual(c.confirmed, metric(0,0));
+  assert.deepEqual(c.savedAtlas, metric(0,0));
+  assert.deepEqual(c.createdAlertAfterSave, metric(0,0));
+});
 
 console.log(`usageReport tests: ${passed} passed`);
