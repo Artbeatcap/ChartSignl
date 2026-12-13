@@ -77,16 +77,9 @@ export interface SignupConversionMetrics {
   emailVerificationTiming: VerificationTimeBreakdown;
 }
 
-export interface PosthogMetrics {
-  appOpens: Metric;
-  appOpenUsers: Metric;
-  pageviews: Metric;
-  websiteVisitors: Metric;
-}
-
 export type AppAndWebsite =
   | { connected: false; note: string }
-  | ({ connected: true } & PosthogMetrics);
+  | { connected: true; rows: { label: string; metric: Metric }[] };
 
 export interface UsageReportData {
   users: UserMetrics;

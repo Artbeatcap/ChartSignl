@@ -178,14 +178,7 @@ export function labeledMetrics(data: UsageReportData): LabeledMetric[] {
     { label: 'Newsletter new', metric: data.activity.newsletterNew },
     { label: 'Newsletter unsubscribed or bounced', metric: data.activity.newsletterUnsubscribedOrBounced },
   ];
-  if (data.appAndWebsite.connected) {
-    rows.push(
-      { label: 'App opens', metric: data.appAndWebsite.appOpens },
-      { label: 'App open users', metric: data.appAndWebsite.appOpenUsers },
-      { label: 'Website pageviews', metric: data.appAndWebsite.pageviews },
-      { label: 'Website visitors', metric: data.appAndWebsite.websiteVisitors }
-    );
-  }
+  if (data.appAndWebsite.connected) rows.push(...data.appAndWebsite.rows);
   return rows;
 }
 
@@ -330,14 +323,12 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
       'Newsletter unsubscribed or bounced',
     ].includes(row.label)
   );
-  const appRows = data.appAndWebsite.connected
-    ? rows.filter((row) =>
-        ['App opens', 'App open users', 'Website pageviews', 'Website visitors'].includes(row.label)
-      )
-    : [];
+  const appRows: LabeledMetric[] = data.appAndWebsite.connected ? data.appAndWebsite.rows : [];
+  const reachNote = 'Web actions count distinct opted-in browser IDs for each step, in any order. They can overlap. Premium confirmation is not a sales count.';
 
   const appSection = data.appAndWebsite.connected
-    ? sectionTable('App and website', appRows)
+    ? sectionTable('App and website', appRows) +
+      `<tr><td style="padding:8px 28px;font:13px ${FONT};color:${MUTED};">${escapeHtml(reachNote)}</td></tr>`
     : `<tr><td style="padding:22px 28px 0 28px;">
         <div style="font-family:${FONT};font-size:12px;letter-spacing:0.14em;text-transform:uppercase;font-weight:700;color:${MUTED};padding-bottom:8px;">App and website</div>
         <div style="font-family:${FONT};font-size:14px;line-height:1.5;color:${INK};">${escapeHtml(appNote)}</div>
@@ -412,6 +403,7 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
   writeSection('Activity', activityRows);
   textLines.push('App and website');
   if (data.appAndWebsite.connected) {
+    textLines.push(reachNote);
     for (const row of appRows) {
       textLines.push(`${row.label}: ${formatMetric(row.metric, row.decimals ?? 0)}`);
     }

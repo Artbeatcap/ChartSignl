@@ -678,4 +678,60 @@ await test('pre-signup confirmations cannot count as verified, saved or alerted'
   assert.deepEqual(c.createdAlertAfterSave, metric(0,0));
 });
 
+const configuredPosthog = {
+  POSTHOG_PERSONAL_API_KEY: 'fixture-server-secret',
+  POSTHOG_PROJECT_ID: '12345', POSTHOG_HOST: 'https://us.posthog.com/',
+} as NodeJS.ProcessEnv;
+
+await test('one scoped query counts opted-in browser reach separately from pageviews and sales', async () => {
+  let queries = 0;
+  const section = await collectPosthog(reportedWeek, configuredPosthog, async (url, init) => {
+    queries++;
+    assert.equal(url, 'https://us.posthog.com/api/projects/12345/query/');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture-server-secret');
+    const sql = JSON.parse(String(init?.body)).query.query;
+    for (const token of ['cs_surface', 'web_v1', 'distinct_id', 'cs_guest_complete', 'cs_analysis_saved',
+      'cs_alert_created', 'cs_premium_confirmed', reportedWeek.start.toISOString(),
+      reportedWeek.priorStart.toISOString(), reportedWeek.end.toISOString()]) assert(sql.includes(token));
+    return Response.json({ results: [['$pageview', 15, 8, '9', 6], ['cs_guest_complete', 4, 2, 3, 1]] });
+  });
+  assert.equal(queries, 1);
+  const data = sample(section);
+  assert.deepEqual(failedMetricNames(data), []);
+  const report = renderUsageReport(data, reportedWeek);
+  assert.match(report.text, /Website pageviews: 15/);
+  assert.match(report.text, /Website browsers: 9/);
+  assert.match(report.text, /Completed a guest analysis: 3/);
+  assert.match(report.text, /Restored a chart: 0/);
+  assert.doesNotMatch(report.text, /App opens/);
+  assert.match(report.html, /opted-in browser/);
+  assert.match(report.html, /Started checkout/);
+});
+
+await test('PostHog errors, malformed counts and timeout are unavailable without leaking credentials', async () => {
+  for (const fetcher of [
+    async () => new Response('fixture-server-secret', { status: 403 }),
+    async () => Response.json({ results: [['$pageview', '', 1, 1, 1]] }),
+    async () => Response.json({ results: [['$pageview', -1, 1, 1, 1]] }),
+    async () => Response.json({ error: 'fixture-server-secret', results: [] }),
+    async () => { throw new Error('fixture-server-secret'); },
+  ]) {
+    const data = sample(await collectPosthog(reportedWeek, configuredPosthog, fetcher));
+    assert.deepEqual(failedMetricNames(data), ['PostHog query']);
+    const rendered = renderUsageReport(data, reportedWeek);
+    assert.match(rendered.text, /PostHog query: unavailable/);
+    assert.doesNotMatch(rendered.html + rendered.text, /fixture-server-secret/);
+  }
+});
+
+await test('never send personal keys to an ingestion host or an unknown project host', async () => {
+  for (const host of ['https://us.i.posthog.com', 'https://example.test', 'http://us.posthog.com']) {
+    let called = false;
+    const section = await collectPosthog(reportedWeek, { ...configuredPosthog, POSTHOG_HOST: host },
+      async () => { called = true; throw new Error(); });
+    assert.equal(called, false);
+    assert.deepEqual(failedMetricNames(sample(section)), ['PostHog query']);
+  }
+});
 console.log(`usageReport tests: ${passed} passed`);

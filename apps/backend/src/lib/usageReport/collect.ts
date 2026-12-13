@@ -527,100 +527,42 @@ export function posthogConfigured(env: NodeJS.ProcessEnv = process.env): boolean
   );
 }
 
-interface HogqlResponse {
-  error?: unknown;
-  results?: unknown;
-}
+// One bounded aggregate query, never a download of individual events or identities.
+// These are independent weekly reach counts. An ordered conversion funnel lives in PostHog.
+const browserSteps: Record<string, string> = {
+  '$pageview': 'Website browsers',
+  cs_guest_complete: 'Completed a guest analysis',
+  cs_guest_locked_cta: 'Clicked signup while locked',
+  cs_account_click: 'Clicked signup from analysis',
+  cs_verification_pending: 'Started email verification',
+  cs_verification_success: 'Completed email verification',
+  cs_chart_restored: 'Restored a chart',
+  cs_analysis_saved: 'Saved an analysis',
+  cs_alert_created: 'Created an alert',
+  cs_checkout_started: 'Started checkout',
+  cs_premium_confirmed: 'Saw active Premium after checkout',
+};
 
 function countFromCell(value: unknown): number {
-  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
-  if (!Number.isFinite(n)) throw new Error('PostHog count was not a number');
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw new Error('Invalid count');
   return n;
 }
 
-export function pairFromHogql(body: unknown): { current: number; prior: number } {
-  if (!body || typeof body !== 'object') throw new Error('PostHog returned no body');
-  const data = body as HogqlResponse;
-  if (data.error) {
-    throw new Error(typeof data.error === 'string' ? data.error : JSON.stringify(data.error));
-  }
-  const row = Array.isArray(data.results) ? data.results[0] : undefined;
-  if (row === undefined) throw new Error('PostHog returned no row');
-  if (Array.isArray(row)) return { current: countFromCell(row[0]), prior: countFromCell(row[1]) };
-  if (typeof row === 'object' && row) {
-    const record = row as Record<string, unknown>;
-    return { current: countFromCell(record.current), prior: countFromCell(record.prior) };
-  }
-  throw new Error('PostHog row shape was not recognized');
-}
-
-function hogqlPair(eventName: string, window: UsageWindow, distinct: boolean): string {
-  const start = window.start.toISOString();
-  const end = window.end.toISOString();
-  const priorStart = window.priorStart.toISOString();
-  const priorEnd = window.priorEnd.toISOString();
-  const currentPred = `timestamp >= parseDateTimeBestEffort('${start}') AND timestamp < parseDateTimeBestEffort('${end}')`;
-  const priorPred = `timestamp >= parseDateTimeBestEffort('${priorStart}') AND timestamp < parseDateTimeBestEffort('${priorEnd}')`;
-  const currentExpr = distinct
-    ? `count(DISTINCT if(${currentPred}, person_id, NULL))`
-    : `countIf(${currentPred})`;
-  const priorExpr = distinct
-    ? `count(DISTINCT if(${priorPred}, person_id, NULL))`
-    : `countIf(${priorPred})`;
+function reachQuery(window: UsageWindow): string {
+  const date = (d: Date) => "parseDateTimeBestEffort('" + d.toISOString() + "')";
+  const boundary = date(window.start);
+  const events = Object.keys(browserSteps).map(name => "'" + name + "'").join(', ');
   return [
-    `SELECT ${currentExpr} AS current, ${priorExpr} AS prior`,
+    'SELECT event,',
+    `countIf(timestamp >= ${boundary}), countIf(timestamp < ${boundary}),`,
+    `count(DISTINCT if(timestamp >= ${boundary}, distinct_id, NULL)),`,
+    `count(DISTINCT if(timestamp < ${boundary}, distinct_id, NULL))`,
     'FROM events',
-    `WHERE event = '${eventName}'`,
-    `AND timestamp >= parseDateTimeBestEffort('${priorStart}')`,
-    `AND timestamp < parseDateTimeBestEffort('${end}')`,
+    `WHERE timestamp >= ${date(window.priorStart)} AND timestamp < ${date(window.end)}`,
+    `AND (event = 'Application Opened' OR (properties.cs_surface = 'web_v1' AND event IN (${events})))`,
+    'GROUP BY event',
   ].join(' ');
-}
-
-async function hogql(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  query: string,
-  fetchImpl: typeof fetch
-): Promise<{ current: number; prior: number }> {
-  const host = env.POSTHOG_HOST!.trim().replace(/\/+$/, '');
-  const projectId = env.POSTHOG_PROJECT_ID!.trim();
-  const key = env.POSTHOG_PERSONAL_API_KEY!.trim();
-  const response = await fetchImpl(`${host}/api/projects/${encodeURIComponent(projectId)}/query/`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      query: { kind: 'HogQLQuery', query },
-      name,
-    }),
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`PostHog HTTP ${response.status}: ${text.replace(/\s+/g, ' ').slice(0, 180)}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error('PostHog returned non-JSON');
-  }
-  return pairFromHogql(parsed);
-}
-
-async function posthogMetric(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  query: string,
-  fetchImpl: typeof fetch
-): Promise<Metric> {
-  try {
-    const pair = await hogql(env, name, query, fetchImpl);
-    return ok(pair.current, pair.prior);
-  } catch (err) {
-    return fail(errorMessage(err));
-  }
 }
 
 export async function collectPosthog(
@@ -628,21 +570,43 @@ export async function collectPosthog(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
 ): Promise<AppAndWebsite> {
-  if (!posthogConfigured(env)) {
-    return { connected: false, note: POSTHOG_NOT_CONNECTED };
+  if (!posthogConfigured(env)) return { connected: false, note: POSTHOG_NOT_CONNECTED };
+  const host = env.POSTHOG_HOST!.trim().replace(/\/+$/, '');
+  const project = env.POSTHOG_PROJECT_ID!.trim();
+  const counts = new Map<string, number[]>();
+  try {
+    if (!['https://us.posthog.com', 'https://eu.posthog.com'].includes(host) || !/^\d+$/.test(project)) {
+      throw new Error('Check the PostHog region and numeric project ID');
+    }
+    const response = await fetchImpl(`${host}/api/projects/${project}/query/`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: { Authorization: 'Bearer ' + env.POSTHOG_PERSONAL_API_KEY!.trim(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: { kind: 'HogQLQuery', query: reachQuery(window) }, name: 'ChartSignl weekly reach' }),
+    });
+    if (!response.ok) throw new Error('Query failed');
+    const result = await response.json() as { results?: unknown; error?: unknown; hasMore?: boolean };
+    if (result.error || result.hasMore || !Array.isArray(result.results)) throw new Error('Incomplete results');
+    for (const row of result.results) {
+      if (!Array.isArray(row) || row.length !== 5 || typeof row[0] !== 'string' || counts.has(row[0])) {
+        throw new Error('Unexpected row');
+      }
+      counts.set(row[0], row.slice(1).map(countFromCell));
+    }
+  } catch {
+    // Keep the rest of the report available and never include provider errors or secrets in email.
+    return { connected: true, rows: [{ label: 'PostHog query', metric: fail('PostHog query unavailable') }] };
   }
-  const [appOpens, appOpenUsers, pageviews, websiteVisitors] = await Promise.all([
-    posthogMetric(env, 'chartsignl weekly app opens', hogqlPair('Application Opened', window, false), fetchImpl),
-    posthogMetric(
-      env,
-      'chartsignl weekly app open users',
-      hogqlPair('Application Opened', window, true),
-      fetchImpl
-    ),
-    posthogMetric(env, 'chartsignl weekly pageviews', hogqlPair('$pageview', window, false), fetchImpl),
-    posthogMetric(env, 'chartsignl weekly website visitors', hogqlPair('$pageview', window, true), fetchImpl),
-  ]);
-  return { connected: true, appOpens, appOpenUsers, pageviews, websiteVisitors };
+  const pair = (event: string, offset: number): Metric => {
+    const values = counts.get(event) || [0, 0, 0, 0];
+    return ok(values[offset], values[offset + 1]);
+  };
+  const rows = [{ label: 'Website pageviews', metric: pair('$pageview', 0) }];
+  for (const [event, label] of Object.entries(browserSteps)) rows.push({ label, metric: pair(event, 2) });
+  if (counts.has('Application Opened')) {
+    rows.push({ label: 'App opens', metric: pair('Application Opened', 0) },
+      { label: 'App open devices', metric: pair('Application Opened', 2) });
+  }
+  return { connected: true, rows };
 }
 
 export async function collectUsageReport(
