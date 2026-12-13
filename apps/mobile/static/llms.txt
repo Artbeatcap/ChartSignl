@@ -1,5 +1,7 @@
 # ChartSignl
 
+Also searched as: Chart Signal, ChartSignal, Chart Signl.
+
 > ChartSignl is an AI stock chart analysis app that identifies support and resistance levels for US stocks and ETFs. Its Atlas engine scores each level by how many technical factors agree. Market data is delayed at least 15 minutes. ChartSignl is not investment advice.
 
 ## What it does
