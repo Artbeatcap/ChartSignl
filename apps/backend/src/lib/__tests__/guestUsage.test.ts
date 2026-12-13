@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import './setupEnv.ts';
 import {
+  classifyGuestMatchKind,
   guestKeyFromCookie,
   hashGuestIp,
   isGuestUsedThisWeek,
@@ -50,6 +51,13 @@ test('isGuestUsedThisWeek is true inside 7 days and false after', () => {
     false
   );
   assert.equal(isGuestUsedThisWeek([], now), false);
+});
+
+test('classifyGuestMatchKind maps cookie / IP / both / none', () => {
+  assert.equal(classifyGuestMatchKind({ cookieHits: 0, ipHits: 0 }), 'none');
+  assert.equal(classifyGuestMatchKind({ cookieHits: 1, ipHits: 0 }), 'cookie');
+  assert.equal(classifyGuestMatchKind({ cookieHits: 0, ipHits: 2 }), 'ip');
+  assert.equal(classifyGuestMatchKind({ cookieHits: 1, ipHits: 1 }), 'both');
 });
 
 console.log(`guestUsage tests: ${passed} passed`);

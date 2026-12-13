@@ -29,6 +29,34 @@ function metric(value: number, prior?: number): Metric {
   return prior === undefined ? { ok: true, value } : { ok: true, value, prior };
 }
 
+function emptyAuthBreakdown(): UsageReportData['signupConversions']['byAuthMethod'] {
+  return {
+    signups: { email: 0, google: 0, apple: 0, other: 0 },
+    confirmed: { email: 0, google: 0, apple: 0, other: 0 },
+  };
+}
+
+function emptyTiming(): UsageReportData['signupConversions']['emailVerificationTiming'] {
+  return {
+    under_5m: 0,
+    from_5m_to_20m: 0,
+    from_20m_to_24h: 0,
+    over_24h: 0,
+    unconfirmed: 0,
+  };
+}
+
+function emptyGuestQuota(): UsageReportData['guestQuota'] {
+  return {
+    successfulAnalyses: metric(0, 0),
+    matchCookieOnly: metric(0, 0),
+    matchIpOnly: metric(0, 0),
+    matchBoth: metric(0, 0),
+    blockedAnalyzeRequests: metric(0, 0),
+    lockedSignupCtaClicks: metric(0, 0),
+  };
+}
+
 function emptyConversions(): UsageReportData['signupConversions'] {
   return {
     signups: metric(0, 0),
@@ -38,6 +66,8 @@ function emptyConversions(): UsageReportData['signupConversions'] {
     confirmedOfSignups: { ok: true, numerator: 0, denominator: 0 },
     savedOfConfirmed: { ok: true, numerator: 0, denominator: 0 },
     alertOfSaved: { ok: true, numerator: 0, denominator: 0 },
+    byAuthMethod: emptyAuthBreakdown(),
+    emailVerificationTiming: emptyTiming(),
   };
 }
 
@@ -70,7 +100,19 @@ function sample(appAndWebsite: UsageReportData['appAndWebsite'] = {
       confirmedOfSignups: { ok: true, numerator: 0, denominator: 2 },
       savedOfConfirmed: { ok: true, numerator: 0, denominator: 0 },
       alertOfSaved: { ok: true, numerator: 0, denominator: 0 },
+      byAuthMethod: {
+        signups: { email: 2, google: 0, apple: 0, other: 0 },
+        confirmed: { email: 0, google: 0, apple: 0, other: 0 },
+      },
+      emailVerificationTiming: {
+        under_5m: 0,
+        from_5m_to_20m: 0,
+        from_20m_to_24h: 0,
+        over_24h: 0,
+        unconfirmed: 2,
+      },
     },
+    guestQuota: emptyGuestQuota(),
     appAndWebsite,
   };
 }
@@ -105,6 +147,30 @@ await test('a failed metric shows unavailable and the Data problems box, never 0
   assert.match(activeLine, /unavailable — query failed/);
   assert.doesNotMatch(activeLine, /0/);
   assert.match(rendered.text, /Pro users: 0/);
+});
+
+await test('failed signup cohort renders auth and timing as unavailable, not zero', () => {
+  const data = sample();
+  data.signupConversions = emptyConversions();
+  data.signupConversions.signups = { ok: false, error: 'auth.users unavailable' };
+  data.signupConversions.confirmed = { ok: false, error: 'auth.users unavailable' };
+  data.signupConversions.confirmedOfSignups = { ok: false, error: 'auth.users unavailable' };
+  data.signupConversions.savedOfConfirmed = { ok: false, error: 'auth.users unavailable' };
+  data.signupConversions.alertOfSaved = { ok: false, error: 'auth.users unavailable' };
+  const rendered = renderUsageReport(data, reportedWeek);
+  assert.match(rendered.text, /Email signups: unavailable — auth\.users unavailable/);
+  assert.match(rendered.text, /Email unconfirmed: unavailable — auth\.users unavailable/);
+  assert.doesNotMatch(rendered.text, /Email signups: 0/);
+  assert.match(rendered.html, /Data problems/);
+});
+
+await test('failed guest quota metrics render unavailable instead of zero', () => {
+  const data = sample();
+  data.guestQuota.successfulAnalyses = { ok: false, error: 'guest_quota_events: missing' };
+  data.guestQuota.matchIpOnly = { ok: false, error: 'guest_quota_events: missing' };
+  const rendered = renderUsageReport(data, reportedWeek);
+  assert.match(rendered.text, /Guest analyses success: unavailable — guest_quota_events: missing/);
+  assert.match(rendered.text, /Guest quota match IP-only: unavailable — guest_quota_events: missing/);
 });
 
 await test('PostHog unset says not connected and is not a failed metric', async () => {
@@ -232,6 +298,25 @@ await test('signup conversion text and html include counts with denominators', (
     confirmedOfSignups: { ok: true, numerator: 2, denominator: 4 },
     savedOfConfirmed: { ok: true, numerator: 1, denominator: 2 },
     alertOfSaved: { ok: true, numerator: 1, denominator: 1 },
+    byAuthMethod: {
+      signups: { email: 2, google: 1, apple: 1, other: 0 },
+      confirmed: { email: 0, google: 1, apple: 1, other: 0 },
+    },
+    emailVerificationTiming: {
+      under_5m: 0,
+      from_5m_to_20m: 0,
+      from_20m_to_24h: 0,
+      over_24h: 0,
+      unconfirmed: 2,
+    },
+  };
+  data.guestQuota = {
+    successfulAnalyses: metric(6, 4),
+    matchCookieOnly: metric(1, 0),
+    matchIpOnly: metric(2, 1),
+    matchBoth: metric(1, 0),
+    blockedAnalyzeRequests: metric(3, 1),
+    lockedSignupCtaClicks: metric(2, 0),
   };
   const rendered = renderUsageReport(data, reportedWeek);
   assert.match(rendered.text, /Signup conversions/);
@@ -239,7 +324,14 @@ await test('signup conversion text and html include counts with denominators', (
   assert.match(rendered.text, /Confirmed of signups: 2 \/ 4 \(50%\)/);
   assert.match(rendered.text, /Saved analysis of confirmed: 1 \/ 2 \(50%\)/);
   assert.match(rendered.text, /Alert after save of saved: 1 \/ 1 \(100%\)/);
+  assert.match(rendered.text, /Email signups: 2/);
+  assert.match(rendered.text, /Google confirmed: 1/);
+  assert.match(rendered.text, /Email unconfirmed: 2/);
+  assert.match(rendered.text, /Guest quota/);
+  assert.match(rendered.text, /Guest analyses success: 6 \(\+2\)/);
+  assert.match(rendered.text, /Guest analyze blocked: 3 \(\+2\)/);
   assert.match(rendered.html, /Signup conversions/);
+  assert.match(rendered.html, /Guest quota/);
   assert.match(rendered.html, /2 \/ 4 \(50%\)/);
   assert.doesNotMatch(rendered.text, /@/);
   assert.doesNotMatch(rendered.html, /example\.com|access_token|Bearer/i);
@@ -324,6 +416,30 @@ await test('late confirmation, duplicates, multi-alert, and exclusions in cohort
   assert.deepEqual(conversions.confirmedOfSignups, { ok: true, numerator: 1, denominator: 2 });
   assert.deepEqual(conversions.savedOfConfirmed, { ok: true, numerator: 1, denominator: 1 });
   assert.deepEqual(conversions.alertOfSaved, { ok: true, numerator: 1, denominator: 1 });
+  assert.equal(conversions.byAuthMethod.signups.email, 2);
+  assert.equal(conversions.byAuthMethod.confirmed.email, 1);
+  assert.equal(conversions.emailVerificationTiming.unconfirmed, 1);
+  assert.equal(conversions.emailVerificationTiming.from_20m_to_24h, 1);
+});
+
+await test('linked Google identity after email signup still counts as email', () => {
+  const members: SignupMember[] = [
+    {
+      id: 'linked',
+      createdAt: '2026-12-08T12:00:00.000Z',
+      confirmedAt: '2026-12-08T12:02:00.000Z',
+      email: 'linked@gmail.com',
+      identities: [
+        { provider: 'email', createdAt: '2026-12-08T12:00:00.000Z' },
+        { provider: 'google', createdAt: '2026-12-09T12:00:00.000Z' },
+      ],
+    },
+  ];
+  const conversions = buildSignupConversions(members, [], [], reportedWeek, new Set());
+  assert.equal(conversions.byAuthMethod.signups.email, 1);
+  assert.equal(conversions.byAuthMethod.signups.google, 0);
+  assert.equal(conversions.byAuthMethod.confirmed.email, 1);
+  assert.equal(conversions.emailVerificationTiming.under_5m, 1);
 });
 
 await test('dry-run sample report keeps send guard and shows conversion section', async () => {

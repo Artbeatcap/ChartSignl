@@ -73,6 +73,12 @@ export function labeledConversionRates(data: UsageReportData): LabeledRate[] {
 }
 
 export function labeledMetrics(data: UsageReportData): LabeledMetric[] {
+  // When cohort collection fails, auth/timing breakdowns must show unavailable — not 0.
+  const authOr = (value: number): Metric =>
+    data.signupConversions.signups.ok
+      ? { ok: true, value }
+      : { ok: false, error: data.signupConversions.signups.error };
+
   const rows: LabeledMetric[] = [
     { label: 'Total accounts', metric: data.users.totalAccounts },
     { label: 'New signups', metric: data.users.newSignups },
@@ -83,6 +89,64 @@ export function labeledMetrics(data: UsageReportData): LabeledMetric[] {
     { label: 'Confirmed by week end', metric: data.signupConversions.confirmed },
     { label: 'Saved analysis after confirm', metric: data.signupConversions.savedAtlas },
     { label: 'Alert after saved analysis', metric: data.signupConversions.createdAlertAfterSave },
+    {
+      label: 'Email signups',
+      metric: authOr(data.signupConversions.byAuthMethod.signups.email),
+    },
+    {
+      label: 'Email confirmed',
+      metric: authOr(data.signupConversions.byAuthMethod.confirmed.email),
+    },
+    {
+      label: 'Google signups',
+      metric: authOr(data.signupConversions.byAuthMethod.signups.google),
+    },
+    {
+      label: 'Google confirmed',
+      metric: authOr(data.signupConversions.byAuthMethod.confirmed.google),
+    },
+    {
+      label: 'Apple signups',
+      metric: authOr(data.signupConversions.byAuthMethod.signups.apple),
+    },
+    {
+      label: 'Apple confirmed',
+      metric: authOr(data.signupConversions.byAuthMethod.confirmed.apple),
+    },
+    {
+      label: 'Other signups',
+      metric: authOr(data.signupConversions.byAuthMethod.signups.other),
+    },
+    {
+      label: 'Other confirmed',
+      metric: authOr(data.signupConversions.byAuthMethod.confirmed.other),
+    },
+    {
+      label: 'Email verify under 5m',
+      metric: authOr(data.signupConversions.emailVerificationTiming.under_5m),
+    },
+    {
+      label: 'Email verify 5–20m',
+      metric: authOr(data.signupConversions.emailVerificationTiming.from_5m_to_20m),
+    },
+    {
+      label: 'Email verify 20m–24h',
+      metric: authOr(data.signupConversions.emailVerificationTiming.from_20m_to_24h),
+    },
+    {
+      label: 'Email verify over 24h',
+      metric: authOr(data.signupConversions.emailVerificationTiming.over_24h),
+    },
+    {
+      label: 'Email unconfirmed',
+      metric: authOr(data.signupConversions.emailVerificationTiming.unconfirmed),
+    },
+    { label: 'Guest analyses success', metric: data.guestQuota.successfulAnalyses },
+    { label: 'Guest quota match cookie-only', metric: data.guestQuota.matchCookieOnly },
+    { label: 'Guest quota match IP-only', metric: data.guestQuota.matchIpOnly },
+    { label: 'Guest quota match both', metric: data.guestQuota.matchBoth },
+    { label: 'Guest analyze blocked', metric: data.guestQuota.blockedAnalyzeRequests },
+    { label: 'Guest locked CTA clicks', metric: data.guestQuota.lockedSignupCtaClicks },
     { label: 'Analyses', metric: data.activity.analyses },
     { label: 'Analyses per active user', metric: data.activity.analysesPerActiveUser, decimals: 2 },
     { label: 'Active push tokens, Android', metric: data.activity.pushAndroid },
@@ -215,6 +279,29 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
       'Confirmed by week end',
       'Saved analysis after confirm',
       'Alert after saved analysis',
+      'Email signups',
+      'Email confirmed',
+      'Google signups',
+      'Google confirmed',
+      'Apple signups',
+      'Apple confirmed',
+      'Other signups',
+      'Other confirmed',
+      'Email verify under 5m',
+      'Email verify 5–20m',
+      'Email verify 20m–24h',
+      'Email verify over 24h',
+      'Email unconfirmed',
+    ].includes(row.label)
+  );
+  const guestRows = rows.filter((row) =>
+    [
+      'Guest analyses success',
+      'Guest quota match cookie-only',
+      'Guest quota match IP-only',
+      'Guest quota match both',
+      'Guest analyze blocked',
+      'Guest locked CTA clicks',
     ].includes(row.label)
   );
   const activityRows = rows.filter((row) =>
@@ -256,6 +343,7 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
         <tr><td style="padding:18px 28px 0 28px;font-family:${FONT};font-size:16px;line-height:1.5;color:${INK};">${headlineHtml}</td></tr>
         ${sectionTable('Users', userRows)}
         ${mixedSectionTable('Signup conversions', conversionRows, rates)}
+        ${sectionTable('Guest quota', guestRows)}
         ${sectionTable('Activity', activityRows)}
         ${appSection}
         <tr><td style="padding:18px 28px 28px 28px;font-family:${FONT};font-size:12px;line-height:1.5;color:${MUTED};">
@@ -303,6 +391,7 @@ export function renderUsageReport(data: UsageReportData, window: UsageWindow): R
     textLines.push(`${row.label}: ${formatConversionRate(row.rate)}`);
   }
   textLines.push('');
+  writeSection('Guest quota', guestRows);
   writeSection('Activity', activityRows);
   textLines.push('App and website');
   if (data.appAndWebsite.connected) {

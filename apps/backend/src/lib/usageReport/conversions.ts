@@ -1,10 +1,22 @@
+import {
+  classifyAuthMethod,
+  type AuthIdentity,
+  type AuthMethod,
+} from './authMethod.js';
 import { classifySignupSegment, type SignupSegment } from './exclusions.js';
 import type {
+  AuthMethodBreakdown,
   ConversionRate,
   Metric,
   SignupConversionMetrics,
   UsageWindow,
+  VerificationTimeBreakdown,
 } from './types.js';
+import {
+  classifyVerificationTime,
+  emptyAuthMethodCounts,
+  emptyVerificationTimeCounts,
+} from './verificationTiming.js';
 
 export type { ConversionRate };
 
@@ -17,6 +29,10 @@ export interface SignupMember {
   premiumOverride?: unknown;
   isAnonymous?: boolean;
   deletedAt?: string | null;
+  authMethod?: AuthMethod;
+  identities?: AuthIdentity[] | null;
+  providers?: string[] | null;
+  appProvider?: string | null;
 }
 
 export interface TimedUserEvent {
@@ -112,6 +128,19 @@ export interface PeriodCohort {
   confirmed: number;
   savedAtlas: number;
   createdAlertAfterSave: number;
+  byAuthMethod: AuthMethodBreakdown;
+  emailVerificationTiming: VerificationTimeBreakdown;
+}
+
+function resolveMethod(member: SignupMember): AuthMethod {
+  return (
+    member.authMethod ??
+    classifyAuthMethod({
+      identities: member.identities,
+      providers: member.providers,
+      appProvider: member.appProvider,
+    })
+  );
 }
 
 export function cohortForPeriod(
@@ -129,6 +158,9 @@ export function cohortForPeriod(
   let confirmed = 0;
   let savedAtlas = 0;
   let createdAlertAfterSave = 0;
+  const signupBy = emptyAuthMethodCounts();
+  const confirmedBy = emptyAuthMethodCounts();
+  const timing = emptyVerificationTimeCounts();
 
   for (const member of members) {
     if (member.deletedAt) continue;
@@ -142,9 +174,19 @@ export function cohortForPeriod(
     });
     if (classified !== segment) continue;
 
+    const method = resolveMethod(member);
     signups += 1;
+    signupBy[method] += 1;
+
+    const bucket = classifyVerificationTime(member.createdAt, member.confirmedAt, end.getTime());
+    // Time buckets are for email/password cohort clarity; OAuth counts as confirmed immediately.
+    if (method === 'email') {
+      timing[bucket] += 1;
+    }
+
     if (member.confirmedAt && parseInstant(member.confirmedAt, 'confirmed_at') < end.getTime()) {
       confirmed += 1;
+      confirmedBy[method] += 1;
       const firstSave = firstSaveAfterConfirm(member, saveRows, end);
       if (firstSave !== null) {
         savedAtlas += 1;
@@ -155,7 +197,21 @@ export function cohortForPeriod(
     }
   }
 
-  return { signups, confirmed, savedAtlas, createdAlertAfterSave };
+  return {
+    signups,
+    confirmed,
+    savedAtlas,
+    createdAlertAfterSave,
+    byAuthMethod: { signups: signupBy, confirmed: confirmedBy },
+    emailVerificationTiming: timing,
+  };
+}
+
+function emptyBreakdown(): AuthMethodBreakdown {
+  return {
+    signups: emptyAuthMethodCounts(),
+    confirmed: emptyAuthMethodCounts(),
+  };
 }
 
 export function buildSignupConversions(
@@ -192,6 +248,8 @@ export function buildSignupConversions(
       confirmedOfSignups: rate(current.confirmed, current.signups),
       savedOfConfirmed: rate(current.savedAtlas, current.confirmed),
       alertOfSaved: rate(current.createdAlertAfterSave, current.savedAtlas),
+      byAuthMethod: current.byAuthMethod,
+      emailVerificationTiming: current.emailVerificationTiming,
     };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -203,6 +261,8 @@ export function buildSignupConversions(
       confirmedOfSignups: unavailableRate(error),
       savedOfConfirmed: unavailableRate(error),
       alertOfSaved: unavailableRate(error),
+      byAuthMethod: emptyBreakdown(),
+      emailVerificationTiming: emptyVerificationTimeCounts(),
     };
   }
 }

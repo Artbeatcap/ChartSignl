@@ -36,6 +36,28 @@ export type ConversionRate =
   | { ok: true; numerator: number; denominator: number }
   | { ok: false; error: string };
 
+export interface AuthMethodBreakdown {
+  signups: { email: number; google: number; apple: number; other: number };
+  confirmed: { email: number; google: number; apple: number; other: number };
+}
+
+export interface VerificationTimeBreakdown {
+  under_5m: number;
+  from_5m_to_20m: number;
+  from_20m_to_24h: number;
+  over_24h: number;
+  unconfirmed: number;
+}
+
+export interface GuestQuotaMetrics {
+  successfulAnalyses: Metric;
+  matchCookieOnly: Metric;
+  matchIpOnly: Metric;
+  matchBoth: Metric;
+  blockedAnalyzeRequests: Metric;
+  lockedSignupCtaClicks: Metric;
+}
+
 /** Eligible signup cohort for the reported Eastern week. Operational totals stay separate. */
 export interface SignupConversionMetrics {
   signups: Metric;
@@ -45,6 +67,8 @@ export interface SignupConversionMetrics {
   confirmedOfSignups: ConversionRate;
   savedOfConfirmed: ConversionRate;
   alertOfSaved: ConversionRate;
+  byAuthMethod: AuthMethodBreakdown;
+  emailVerificationTiming: VerificationTimeBreakdown;
 }
 
 export interface PosthogMetrics {
@@ -62,6 +86,7 @@ export interface UsageReportData {
   users: UserMetrics;
   activity: ActivityMetrics;
   signupConversions: SignupConversionMetrics;
+  guestQuota: GuestQuotaMetrics;
   appAndWebsite: AppAndWebsite;
 }
 

@@ -6,9 +6,14 @@ import {
 } from './conversions.js';
 import { configuredExactExclusions, isCustomerSignup } from './exclusions.js';
 import {
+  emptyAuthMethodCounts,
+  emptyVerificationTimeCounts,
+} from './verificationTiming.js';
+import {
   POSTHOG_NOT_CONNECTED,
   type ActivityMetrics,
   type AppAndWebsite,
+  type AuthMethodBreakdown,
   type Metric,
   type SignupConversionMetrics,
   type UsageReportData,
@@ -19,6 +24,11 @@ import {
 const PAGE = 1000;
 const MAX_ROWS = 50_000;
 
+type AuthIdentityRow = {
+  provider: string;
+  createdAt: string | null;
+};
+
 type AuthUser = {
   id: string;
   created_at: string;
@@ -26,7 +36,31 @@ type AuthUser = {
   email_confirmed_at: string | null;
   is_anonymous: boolean;
   deleted_at: string | null;
+  providers: string[];
+  identities: AuthIdentityRow[];
+  appProvider: string | null;
 };
+
+function emptyAuthBreakdown(): AuthMethodBreakdown {
+  return {
+    signups: emptyAuthMethodCounts(),
+    confirmed: emptyAuthMethodCounts(),
+  };
+}
+
+function unavailableConversions(error: string): SignupConversionMetrics {
+  return {
+    signups: fail(error),
+    confirmed: fail(error),
+    savedAtlas: fail(error),
+    createdAlertAfterSave: fail(error),
+    confirmedOfSignups: { ok: false, error },
+    savedOfConfirmed: { ok: false, error },
+    alertOfSaved: { ok: false, error },
+    byAuthMethod: emptyAuthBreakdown(),
+    emailVerificationTiming: emptyVerificationTimeCounts(),
+  };
+}
 
 type ProfileFlags = {
   role: string | null;
@@ -84,7 +118,19 @@ async function listAuthUsers(client: SupabaseClient): Promise<AuthUser[]> {
         email_confirmed_at?: string | null;
         is_anonymous?: boolean;
         deleted_at?: string | null;
+        identities?: Array<{
+          provider?: string | null;
+          created_at?: string | null;
+        }> | null;
+        app_metadata?: { provider?: string | null } | null;
       };
+      const identities = (record.identities ?? [])
+        .map((identity) => ({
+          provider: String(identity?.provider || '').trim(),
+          createdAt: identity?.created_at ?? null,
+        }))
+        .filter((identity) => identity.provider);
+      const providers = identities.map((identity) => identity.provider);
       users.push({
         id: record.id,
         created_at: record.created_at,
@@ -92,6 +138,9 @@ async function listAuthUsers(client: SupabaseClient): Promise<AuthUser[]> {
         email_confirmed_at: record.email_confirmed_at ?? null,
         is_anonymous: record.is_anonymous === true,
         deleted_at: record.deleted_at ?? null,
+        providers,
+        identities,
+        appProvider: record.app_metadata?.provider ?? null,
       });
     }
     if (batch.length < PAGE) return users;
@@ -250,6 +299,9 @@ function toMembers(
       premiumOverride: flags?.premium_override ?? null,
       isAnonymous: row.is_anonymous,
       deletedAt: row.deleted_at,
+      providers: row.providers,
+      identities: row.identities,
+      appProvider: row.appProvider,
     };
   });
 }
@@ -341,16 +393,7 @@ async function collectUsers(
 
   let signupConversions: SignupConversionMetrics;
   if (listError || !listed) {
-    const error = listError ?? 'auth.users unavailable';
-    signupConversions = {
-      signups: fail(error),
-      confirmed: fail(error),
-      savedAtlas: fail(error),
-      createdAlertAfterSave: fail(error),
-      confirmedOfSignups: { ok: false, error },
-      savedOfConfirmed: { ok: false, error },
-      alertOfSaved: { ok: false, error },
-    };
+    signupConversions = unavailableConversions(listError ?? 'auth.users unavailable');
   } else {
     try {
       const horizonStart = window.priorStart.toISOString();
@@ -381,16 +424,7 @@ async function collectUsers(
         exactExclusions
       );
     } catch (err) {
-      const error = errorMessage(err);
-      signupConversions = {
-        signups: fail(error),
-        confirmed: fail(error),
-        savedAtlas: fail(error),
-        createdAlertAfterSave: fail(error),
-        confirmedOfSignups: { ok: false, error },
-        savedOfConfirmed: { ok: false, error },
-        alertOfSaved: { ok: false, error },
-      };
+      signupConversions = unavailableConversions(errorMessage(err));
     }
   }
 
@@ -622,5 +656,77 @@ export async function collectUsageReport(
     collectActivity(client, window, analyses, analysesPerActiveUser),
     collectPosthog(window, env, fetchImpl),
   ]);
-  return { users, activity, signupConversions, appAndWebsite };
+  const guestQuota = await collectGuestQuotaMetrics(client, window);
+  return { users, activity, signupConversions, guestQuota, appAndWebsite };
+}
+
+async function countGuestEvents(
+  client: SupabaseClient,
+  eventType: string,
+  start: Date,
+  end: Date,
+  matchKind?: string
+): Promise<number> {
+  let query = client
+    .from('guest_quota_events')
+    .select('id', { count: 'exact', head: true })
+    .eq('event_type', eventType)
+    .gte('created_at', start.toISOString())
+    .lt('created_at', end.toISOString());
+  if (matchKind) query = query.eq('match_kind', matchKind);
+  const { count, error } = await query;
+  if (error) {
+    // Missing table or query failure → unavailable (never a silent zero).
+    throw new Error(`guest_quota_events: ${error.message}`);
+  }
+  return count ?? 0;
+}
+
+async function collectGuestQuotaMetrics(
+  client: SupabaseClient,
+  window: UsageWindow
+): Promise<import('./types.js').GuestQuotaMetrics> {
+  const metric = async (
+    eventType: string,
+    matchKind?: string
+  ): Promise<Metric> => {
+    try {
+      const value = await countGuestEvents(client, eventType, window.start, window.end, matchKind);
+      const prior = await countGuestEvents(
+        client,
+        eventType,
+        window.priorStart,
+        window.priorEnd,
+        matchKind
+      );
+      return ok(value, prior);
+    } catch (err) {
+      return fail(errorMessage(err));
+    }
+  };
+
+  const [
+    successfulAnalyses,
+    matchCookieOnly,
+    matchIpOnly,
+    matchBoth,
+    blockedAnalyzeRequests,
+    lockedSignupCtaClicks,
+  ] = await Promise.all([
+    metric('success'),
+    metric('quota_match', 'cookie'),
+    metric('quota_match', 'ip'),
+    metric('quota_match', 'both'),
+    metric('blocked_analyze'),
+    metric('locked_cta'),
+  ]);
+
+  return {
+    successfulAnalyses,
+    matchCookieOnly,
+    matchIpOnly,
+    matchBoth,
+    blockedAnalyzeRequests,
+    lockedSignupCtaClicks,
+  };
 }

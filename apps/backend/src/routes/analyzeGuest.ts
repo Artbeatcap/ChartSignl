@@ -8,9 +8,11 @@ import {
   GUEST_LIMIT_MESSAGE,
   consumeGuestQuota,
   guestKeyFromCookie,
-  guestRemaining,
   hashGuestIp,
+  inspectGuestQuota,
   newGuestKey,
+  recordGuestQuotaEvent,
+  type GuestMatchKind,
 } from '../lib/guestUsage.js';
 import { clientMessageForError } from '../lib/openaiGuard.js';
 
@@ -46,18 +48,58 @@ function resolveGuestIdentity(c: Context): { guestKey: string; ipHash: string | 
   return { guestKey, ipHash: hashGuestIp(ip), ip };
 }
 
+/** Telemetry must never change HTTP outcomes. */
+function safeRecord(
+  eventType: 'success' | 'quota_match' | 'blocked_analyze' | 'locked_cta',
+  matchKind: GuestMatchKind | null = null
+): void {
+  void recordGuestQuotaEvent(eventType, matchKind);
+}
+
 analyzeGuestRoute.get('/', async (c) => {
   try {
     const identity = resolveGuestIdentity(c);
     attachGuestCookie(c, identity.guestKey);
-    const remaining = await guestRemaining({
+    const { remaining } = await inspectGuestQuota({
       guestKey: identity.guestKey,
       ipHash: identity.ipHash,
     });
+    // Status checks must not count as blocked attempts (avoids page-load double counts).
     return c.json({ success: true, remaining });
   } catch (error) {
     console.error('[Guest] Status error:', error);
     return c.json({ success: false, error: 'Unable to check guest quota' }, 500);
+  }
+});
+
+/**
+ * Aggregate-only locked CTA signal from the web client. No body / no PII.
+ * Classifies cookie / IP / both so IP-only locks are visible without a blocked POST.
+ */
+analyzeGuestRoute.post('/locked-cta', async (c) => {
+  try {
+    const identity = resolveGuestIdentity(c);
+    attachGuestCookie(c, identity.guestKey);
+    let matchKind: GuestMatchKind = 'none';
+    try {
+      const inspected = await inspectGuestQuota({
+        guestKey: identity.guestKey,
+        ipHash: identity.ipHash,
+      });
+      matchKind = inspected.matchKind;
+      // Only count a quota_match when the visitor is actually locked.
+      if (inspected.remaining === 0 && matchKind !== 'none') {
+        safeRecord('quota_match', matchKind);
+      }
+    } catch (err) {
+      console.error('[Guest] locked-cta inspect error:', err);
+    }
+    safeRecord('locked_cta', matchKind === 'none' ? null : matchKind);
+    return c.json({ success: true });
+  } catch (error) {
+    console.error('[Guest] locked-cta error:', error);
+    // Never block signup navigation on telemetry failure.
+    return c.json({ success: true });
   }
 });
 
@@ -66,11 +108,19 @@ analyzeGuestRoute.post('/', async (c) => {
     const identity = resolveGuestIdentity(c);
     attachGuestCookie(c, identity.guestKey);
 
-    const remaining = await guestRemaining({
+    const inspected = await inspectGuestQuota({
       guestKey: identity.guestKey,
       ipHash: identity.ipHash,
     });
-    if (remaining === 0) {
+    if (inspected.remaining === 0) {
+      // Always 429 when locked — telemetry failures must not become 500.
+      try {
+        const matchKind = inspected.matchKind;
+        safeRecord('blocked_analyze', matchKind === 'none' ? null : matchKind);
+        if (matchKind !== 'none') safeRecord('quota_match', matchKind);
+      } catch (err) {
+        console.error('[Guest] blocked telemetry error:', err);
+      }
       return c.json({ success: false, error: GUEST_LIMIT_MESSAGE, remaining: 0 }, 429);
     }
 
@@ -116,6 +166,7 @@ analyzeGuestRoute.post('/', async (c) => {
       guestKey: identity.guestKey,
       ipHash,
     });
+    safeRecord('success');
 
     return c.json({
       success: true,
