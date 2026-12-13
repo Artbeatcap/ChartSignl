@@ -119,21 +119,23 @@
       <div class="icon">✉</div>
       <div class="brand">ChartSignl</div>
       <h2 class="title">Check your email</h2>
-      <p class="body">We sent a verification link to<br /><span class="email">trader@example.com</span></p>
+      <p class="body">${otpEnabled
+        ? 'We sent a verification link and 8-digit code to'
+        : 'We sent a verification link to'}<br /><span class="email">trader@example.com</span></p>
+      <div class="otp ${otpEnabled ? '' : 'hidden'}" data-otp-block>
+        <h3>Enter your 8-digit code</h3>
+        <p style="font-size:13px;color:var(--neutral-600);margin:0;">Paste the full code from your email, or tap the confirmation link instead.</p>
+        <input value="12345678" maxlength="8" aria-label="8-digit verification code" readonly />
+        <button class="btn" type="button">Verify code</button>
+      </div>
       <div class="card">
         <h3>How to verify</h3>
         <p>1. Open the ChartSignl email on this device or another.</p>
-        <p>2. Tap the confirmation link to finish signup.</p>
+        <p>2. ${otpEnabled ? 'Enter the 8-digit code here, or tap the confirmation link.' : 'Tap the confirmation link to finish signup.'}</p>
         <p>3. Return here — or sign in if you verified elsewhere.</p>
       </div>
       <div class="tip">No email yet? Check Spam, Junk, and Promotions. Add support@chartsignl.com to your contacts, then resend.</div>
       <div class="resend">Resend available in 47s</div>
-      <div class="otp ${otpEnabled ? '' : 'hidden'}" data-otp-block>
-        <h3>Or enter your 8-digit code</h3>
-        <p style="font-size:13px;color:var(--neutral-600);margin:0;">Use the code from your email if you prefer not to open the link.</p>
-        <input value="12345678" maxlength="8" aria-label="8-digit verification code" readonly />
-        <button class="btn" type="button">Verify code</button>
-      </div>
       <button class="btn" type="button">I've verified</button>
       <div class="link">Verified on another device? Sign in</div>
       <div class="link">Wrong email? Change it</div>

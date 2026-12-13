@@ -1,12 +1,22 @@
 # Confirm Signup template (link + 8-digit OTP)
 
-**Status:** Draft only — do not paste into Supabase until approved.
+**Status:** Draft only — do not paste into Supabase until Stage 2 is approved.
 
 **Production notes (already configured, do not change in this PR):**
 - Custom Hostinger SMTP delivering verification mail
 - Branded confirmation templates currently live in the Supabase Dashboard
 - Web callback URLs and redirect allowlists configured
-- OTP length: 8 digits, expiry: 3600 seconds
+- OTP length: 8 digits, expiry: 3600 seconds (Supabase Auth)
+
+## Compatibility
+
+Supabase Confirm signup templates already expose:
+- `{{ .ConfirmationURL }}` — magic link (keep as primary CTA)
+- `{{ .Token }}` — OTP code when email OTP is enabled in Auth settings
+
+The app uses `supabase.auth.verifyOtp({ email, token, type: 'signup' })`.
+No Auth setting changes are required beyond appending `{{ .Token }}` to the template
+and later setting `EXPO_PUBLIC_ENABLE_EMAIL_OTP=true` on web.
 
 ## How to apply (preserve existing branding)
 
@@ -16,10 +26,6 @@ Do **not** replace the live branded Confirm signup template wholesale.
 2. Keep the existing ChartSignl subject, logo/header, colors, and primary CTA link.
 3. Append the OTP block below the existing confirmation button / `{{ .ConfirmationURL }}` CTA.
 4. Leave marketing copy out of this transactional message.
-
-When approved, only add the code section so the current branded verification email design stays intact.
-
----
 
 ## Subject (keep current production subject if already branded)
 
@@ -51,3 +57,6 @@ Or enter this 8-digit code in ChartSignl (expires in 60 minutes):
 
 Code-entry UI is controlled by `EXPO_PUBLIC_ENABLE_EMAIL_OTP=true`.
 Leave it unset/false until this template addition is live in production.
+
+See also: `apps/mobile/scripts/preview-confirm-email.html` and
+`apps/mobile/scripts/preview-verify-email.html`.

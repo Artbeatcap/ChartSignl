@@ -200,8 +200,15 @@ export default function VerifyEmailScreen() {
       }
       setOtpError('Code accepted but no session was created. Try the email link, or sign in.');
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Invalid or expired code.';
-      setOtpError(message);
+      const raw = error instanceof Error ? error.message : 'Invalid or expired code.';
+      const lower = raw.toLowerCase();
+      if (/expired|otp_expired/.test(lower)) {
+        setOtpError('This code expired. Resend the email and enter the newest 8-digit code.');
+      } else if (/invalid|token|otp/.test(lower)) {
+        setOtpError('That code is incorrect. Check the newest email, or paste the full 8-digit code.');
+      } else {
+        setOtpError(raw);
+      }
     } finally {
       setIsVerifyingOtp(false);
     }
@@ -240,14 +247,59 @@ export default function VerifyEmailScreen() {
           <Text style={styles.brand}>ChartSignl</Text>
           <Text style={styles.title}>Check your email</Text>
           <Text style={styles.body}>
-            We sent a verification link to{'\n'}
+            {otpUiEnabled
+              ? 'We sent a verification link and 8-digit code to'
+              : 'We sent a verification link to'}
+            {'\n'}
             <Text style={styles.email}>{email}</Text>
           </Text>
+
+          {otpUiEnabled ? (
+            <View style={styles.otpBlock} testID="verify-email-otp">
+              <Text style={styles.cardTitle}>Enter your 8-digit code</Text>
+              <Text style={styles.otpHint}>
+                Paste the full code from your email, or tap the confirmation link instead.
+              </Text>
+              <TextInput
+                testID="verify-email-otp-input"
+                style={styles.otpInput}
+                value={otp}
+                onChangeText={(value) => {
+                  setOtp(normalizeOtpInput(value));
+                  setOtpError(null);
+                }}
+                keyboardType="number-pad"
+                textContentType="oneTimeCode"
+                autoComplete="one-time-code"
+                autoCorrect={false}
+                importantForAutofill="yes"
+                maxLength={EMAIL_OTP_LENGTH}
+                placeholder="00000000"
+                placeholderTextColor={colors.neutral[400]}
+                editable={!isVerifyingOtp}
+                onSubmitEditing={() => {
+                  if (isCompleteOtp(otp)) void handleVerifyOtp();
+                }}
+              />
+              {otpError ? <Text style={styles.errorText}>{otpError}</Text> : null}
+              <Button
+                title={isVerifyingOtp ? 'Verifying…' : 'Verify code'}
+                onPress={handleVerifyOtp}
+                disabled={!isCompleteOtp(otp) || isVerifyingOtp}
+                size="lg"
+                style={styles.primaryButton}
+              />
+            </View>
+          ) : null}
 
           <View style={styles.card}>
             <Text style={styles.cardTitle}>How to verify</Text>
             <Text style={styles.step}>1. Open the ChartSignl email on this device or another.</Text>
-            <Text style={styles.step}>2. Tap the confirmation link to finish signup.</Text>
+            <Text style={styles.step}>
+              {otpUiEnabled
+                ? '2. Enter the 8-digit code here, or tap the confirmation link.'
+                : '2. Tap the confirmation link to finish signup.'}
+            </Text>
             <Text style={styles.step}>3. Return here — or sign in if you verified elsewhere.</Text>
           </View>
 
@@ -285,39 +337,6 @@ export default function VerifyEmailScreen() {
             </TouchableOpacity>
           )}
           {resendError ? <Text style={styles.errorText}>{resendError}</Text> : null}
-
-          {otpUiEnabled ? (
-            <View style={styles.otpBlock} testID="verify-email-otp">
-              <Text style={styles.cardTitle}>Or enter your 8-digit code</Text>
-              <Text style={styles.otpHint}>
-                Use the code from your email if you prefer not to open the link.
-              </Text>
-              <TextInput
-                testID="verify-email-otp-input"
-                style={styles.otpInput}
-                value={otp}
-                onChangeText={(value) => {
-                  setOtp(normalizeOtpInput(value));
-                  setOtpError(null);
-                }}
-                keyboardType="number-pad"
-                textContentType="oneTimeCode"
-                autoComplete="one-time-code"
-                maxLength={EMAIL_OTP_LENGTH}
-                placeholder="00000000"
-                placeholderTextColor={colors.neutral[400]}
-                editable={!isVerifyingOtp}
-              />
-              {otpError ? <Text style={styles.errorText}>{otpError}</Text> : null}
-              <Button
-                title={isVerifyingOtp ? 'Verifying…' : 'Verify code'}
-                onPress={handleVerifyOtp}
-                disabled={!isCompleteOtp(otp) || isVerifyingOtp}
-                size="lg"
-                style={styles.primaryButton}
-              />
-            </View>
-          ) : null}
 
           <Button
             title={isChecking ? 'Checking…' : "I've verified"}

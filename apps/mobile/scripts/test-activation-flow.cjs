@@ -780,18 +780,23 @@ test('verification_success is emitted at most once per tab session', () => {
   assert.equal(log.filter(e => e.name === 'cs_verification_success').length, 2);
 });
 
-test('verify-email OTP block appears only when the feature flag is enabled', async t => {
+function mountVerifyEmail(t, overrides = {}) {
   global.IS_REACT_ACT_ENVIRONMENT = true;
   global.window = {
     HTMLIFrameElement: class {},
     localStorage: { setItem() {}, getItem: () => null, removeItem() {} },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     posthog: { has_opted_in_capturing: () => false, capture() {} },
+    ...(overrides.window || {}),
   };
   const ownerDocument = window.document = { addEventListener() {}, defaultView: window };
   const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {} });
   t.after(() => act(() => root.unmount()));
   process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP = 'true';
+  t.after(() => { delete process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP; });
+  const routes = [];
+  const effects = [];
+  const verifyCalls = [];
   const VerifyEmail = load('app/(onboarding)/verify-email.tsx', {
     react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
     'react-native': {
@@ -799,7 +804,12 @@ test('verify-email OTP block appears only when the feature flag is enabled', asy
       Platform: { OS: 'web' }, StyleSheet: { create: styles => styles }, Alert: { alert() {} },
     },
     'react-native-safe-area-context': components('SafeAreaView'),
-    'expo-router': { useRouter: () => ({ replace() {}, push() {} }) },
+    'expo-router': {
+      useRouter: () => ({
+        replace: route => routes.push(['replace', route]),
+        push: route => routes.push(['push', route]),
+      }),
+    },
     '@expo/vector-icons': components('Ionicons'),
     '../../components': components('Button'),
     '../../store/authStore': {
@@ -808,32 +818,167 @@ test('verify-email OTP block appears only when the feature flag is enabled', asy
         session: null,
         isEmailVerified: false,
         setUserPendingVerification() {},
-        setSession() {},
+        setSession: () => effects.push('session'),
         setPendingEmailVerification() {},
         checkEmailVerification: async () => false,
         refreshSession: async () => {},
       }), { setState() {} }),
     },
     '../../lib/verificationResend': {
-      useVerificationResend: () => ({ resendCooldown: 0, isResending: false }),
-      resendVerification: async () => true,
-      hydrateResendCooldown: async () => 0,
+      useVerificationResend: () => ({
+        resendCooldown: overrides.resendCooldown ?? 0,
+        isResending: false,
+      }),
+      resendVerification: overrides.resendVerification || (async () => {
+        effects.push('resend');
+        return true;
+      }),
+      hydrateResendCooldown: async () => overrides.resendCooldown ?? 0,
     },
-    '../../lib/growthEvents': { trackJourney() {}, trackVerificationSuccessOnce() {} },
+    '../../lib/growthEvents': {
+      trackJourney: name => effects.push(name),
+      trackVerificationSuccessOnce: () => { effects.push('verification_success'); return true; },
+    },
     '../../lib/pendingVerification': {
-      clearPendingVerification: async () => {},
+      clearPendingVerification: async () => { effects.push('cleared'); },
       loadPendingVerification: async () => null,
       pendingUserStub: x => x,
       ensurePendingVerification: async () => null,
     },
     '../../lib/emailOtp': load('lib/emailOtp.ts'),
-    '../../lib/supabase': { supabase: { auth: { verifyOtp: async () => ({ data: { session: null }, error: null }) } } },
+    '../../lib/supabase': {
+      supabase: {
+        auth: {
+          verifyOtp: async (args) => {
+            verifyCalls.push(args);
+            if (overrides.verifyOtp) return overrides.verifyOtp(args);
+            return {
+              data: { session: { access_token: 'fixture' } },
+              error: null,
+            };
+          },
+        },
+      },
+    },
     '../../theme': { colors, typography: {}, spacing: {}, borderRadius: {} },
   }).default;
   act(() => root.render(React.createElement(VerifyEmail)));
+  return { routes, effects, verifyCalls };
+}
+
+test('verify-email OTP block appears only when the feature flag is enabled', async t => {
+  const { effects } = mountVerifyEmail(t);
   find('View', p => p.testID === 'verify-email-otp');
   find('TextInput', p => p.testID === 'verify-email-otp-input');
-  delete process.env.EXPO_PUBLIC_ENABLE_EMAIL_OTP;
+  assert.ok(effects.includes('verification_screen_view'));
+});
+
+test('OTP paste with leading zeros submits and redirects on success', async t => {
+  const { routes, effects, verifyCalls } = mountVerifyEmail(t);
+  await act(async () => {
+    find('TextInput', p => p.testID === 'verify-email-otp-input').onChangeText('01 23-4567');
+  });
+  await act(async () => {
+    find('Button', p => p.title === 'Verify code').onPress();
+  });
+  assert.deepEqual(verifyCalls[0], {
+    email: 'pending@example.test',
+    token: '01234567',
+    type: 'signup',
+  });
+  assert.ok(effects.includes('otp_submit'));
+  assert.ok(effects.includes('session'));
+  assert.ok(effects.includes('cleared'));
+  assert.ok(effects.includes('verification_success'));
+  assert.deepEqual(routes, [['replace', '/(tabs)/analyze']]);
+});
+
+test('incorrect OTP code shows recovery copy without redirecting', async t => {
+  const { routes } = mountVerifyEmail(t, {
+    verifyOtp: async () => ({ data: { session: null }, error: new Error('Invalid otp') }),
+  });
+  await act(async () => {
+    find('TextInput', p => p.testID === 'verify-email-otp-input').onChangeText('12345678');
+  });
+  await act(async () => {
+    find('Button', p => p.title === 'Verify code').onPress();
+  });
+  find('Text', p => String(p.children).includes('That code is incorrect'));
+  assert.deepEqual(routes, []);
+});
+
+test('expired OTP code prompts resend without redirecting', async t => {
+  const { routes } = mountVerifyEmail(t, {
+    verifyOtp: async () => ({
+      data: { session: null },
+      error: new Error('Token has expired or is invalid'),
+    }),
+  });
+  await act(async () => {
+    find('TextInput', p => p.testID === 'verify-email-otp-input').onChangeText('12345678');
+  });
+  await act(async () => {
+    find('Button', p => p.title === 'Verify code').onPress();
+  });
+  find('Text', p => String(p.children).includes('This code expired'));
+  assert.deepEqual(routes, []);
+});
+
+test('OTP resend respects cooldown and confirmation-link pathway stays available', async t => {
+  let resent = 0;
+  const { effects } = mountVerifyEmail(t, {
+    resendCooldown: 0,
+    resendVerification: async () => { resent += 1; return true; },
+  });
+  find('Button', p => p.testID === 'verify-email-ive-verified');
+  find('TouchableOpacity', p => p.testID === 'verify-email-sign-in');
+  await act(async () => {
+    find('TouchableOpacity', p => p.testID === 'verify-email-resend').onPress();
+  });
+  assert.equal(resent, 1);
+  assert.ok(effects.includes('verification_screen_view'));
+});
+
+test('OTP resend control is disabled while cooldown is active', async t => {
+  mountVerifyEmail(t, { resendCooldown: 40 });
+  find('Text', p => String(p.children).includes('Resend available in 40s'));
+  const resend = find('TouchableOpacity', p => p.testID === 'verify-email-resend');
+  assert.equal(resend.disabled || resend.accessibilityState?.disabled, true);
+});
+
+test('guest chart handoff survives OTP verification redirect to analyze', () => {
+  global.window = {
+    sessionStorage: {
+      _d: new Map(),
+      getItem(k) { return this._d.get(k) ?? null; },
+      setItem(k, v) { this._d.set(k, v); },
+      removeItem(k) { this._d.delete(k); },
+    },
+    localStorage: {
+      _d: new Map(),
+      getItem(k) { return this._d.get(k) ?? null; },
+      setItem(k, v) { this._d.set(k, v); },
+      removeItem(k) { this._d.delete(k); },
+    },
+    setTimeout() { return 0; },
+  };
+  const fresh = load('lib/atlasHandoff.ts');
+  const now = Date.now();
+  const analysis = {
+    symbol: 'NVDA', timeframe: '3mo', analyzedAt: new Date(now).toISOString(),
+    currentPrice: 100, supportLevels: [support], resistanceLevels: [],
+  };
+  const prediction = {
+    symbol: 'NVDA', interval: '3mo', projectedPath: [], direction: 'neutral', expectedChangePct: 0,
+  };
+  fresh.rememberChart({ symbol: 'NVDA', interval: '3mo', analysis, prediction }, now);
+  fresh.sharePendingChart('u1', now);
+  const peeked = fresh.peekChart(now, 'u1');
+  assert.equal(peeked.symbol, 'NVDA');
+  // OTP success navigates to analyze; consume happens after session exists.
+  const consumed = fresh.consumeChart(now, 'u1');
+  assert.equal(consumed.symbol, 'NVDA');
+  assert.equal(fresh.peekChart(now, 'u1'), null);
 });
 
 test('real callback screen handles expired link codes without assuming OAuth or a signup', async t => {

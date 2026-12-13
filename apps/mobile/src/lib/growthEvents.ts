@@ -5,6 +5,7 @@ type EventName =
   | 'chart_open'
   | 'guest_complete'
   | 'guest_error'
+  | 'guest_locked_cta'
   | 'account_click'
   | 'verification_pending'
   | 'verification_screen_view'

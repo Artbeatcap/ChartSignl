@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ChartSignl — Confirm signup email preview (link + OTP)</title>
+  <style>
+    body { margin: 0; background: #e7e5e4; font-family: "Segoe UI", system-ui, sans-serif; padding: 24px; color: #1c1917; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    .meta { color: #57534e; font-size: 14px; margin-bottom: 20px; line-height: 1.45; }
+    .frames { display: flex; flex-wrap: wrap; gap: 24px; }
+    figure { margin: 0; }
+    figcaption { font-size: 13px; color: #57534e; margin-bottom: 8px; }
+    .mail {
+      width: 560px; max-width: 100%; background: #fff; border: 1px solid #d6d3d1;
+      border-radius: 12px; overflow: hidden;
+    }
+    .mail.mobile { width: 360px; }
+    .inner { padding: 28px 24px 32px; }
+    .logo { font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 700; color: #0f766e; }
+    .title { font-size: 22px; font-weight: 800; margin: 10px 0 8px; }
+    .copy { color: #44403c; font-size: 15px; line-height: 1.5; margin: 0 0 16px; }
+    .cta {
+      display: inline-block; background: #14b8a6; color: #fff; text-decoration: none;
+      font-weight: 700; padding: 14px 22px; border-radius: 10px;
+    }
+    .otp-label { margin-top: 28px; color: #57534e; font-size: 14px; line-height: 1.5; }
+    .otp-code { font-size: 28px; letter-spacing: 6px; font-weight: 700; color: #0f766e; margin: 10px 0 0; }
+    .foot { margin-top: 28px; font-size: 12px; color: #78716c; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <h1>Confirm signup email — link + 8-digit code</h1>
+  <p class="meta">
+    Draft preview only. Do not paste into Supabase until approved. Keep the live branded header/CTA;
+    append the OTP block under the existing confirmation button. Production OTP UI stays gated.
+  </p>
+  <div class="frames">
+    <figure>
+      <figcaption>Desktop email width</figcaption>
+      <div class="mail">
+        <div class="inner">
+          <div class="logo">ChartSignl</div>
+          <div class="title">Verify your email to unlock your free ChartSignl analyses</div>
+          <p class="copy">You're one step away from unlocking ChartSignl. Verify your email to access your free weekly Atlas analyses, AI-powered support and resistance levels, and price forecasts.</p>
+          <a class="cta" href="#">Verify My Email</a>
+          <p class="otp-label">Or enter this 8-digit code in ChartSignl (expires in 60 minutes):</p>
+          <p class="otp-code">48291037</p>
+          <p class="foot">This link expires in 60 minutes. If you didn't create a ChartSignl account, you can safely ignore this email.<br />The ChartSignl Team</p>
+        </div>
+      </div>
+    </figure>
+    <figure>
+      <figcaption>Mobile email width</figcaption>
+      <div class="mail mobile">
+        <div class="inner">
+          <div class="logo">ChartSignl</div>
+          <div class="title">Verify your email to unlock your free ChartSignl analyses</div>
+          <p class="copy">You're one step away from unlocking ChartSignl. Verify your email to access your free weekly Atlas analyses.</p>
+          <a class="cta" href="#">Verify My Email</a>
+          <p class="otp-label">Or enter this 8-digit code in ChartSignl (expires in 60 minutes):</p>
+          <p class="otp-code">48291037</p>
+          <p class="foot">This link expires in 60 minutes.<br />The ChartSignl Team</p>
+        </div>
+      </div>
+    </figure>
+  </div>
+</body>
+</html>

@@ -133,10 +133,22 @@ export default function AnalyzeScreen() {
     router.replace('/(onboarding)/account');
   } : undefined;
 
-  const openAccount = () => {
+  // One locked-CTA ping per mount — avoids double-counting rapid taps.
+  const lockedCtaSent = useRef(false);
+
+  const openAccount = (reason: 'signup' | 'locked' = 'signup') => {
     if (isGuest) {
       rememberChart({ symbol: selectedSymbol, interval: selectedInterval, analysis: aiAnalysis, prediction });
-      trackJourney('account_click');
+      // Locked CTA is not a successful free try — count separately from account_click.
+      trackJourney(reason === 'locked' ? 'guest_locked_cta' : 'account_click');
+      if (reason === 'locked' && Platform.OS === 'web' && !lockedCtaSent.current) {
+        lockedCtaSent.current = true;
+        // Aggregate server counter (no email/IP/token). Best-effort only.
+        void fetch(`${API_URL}/api/analyze-guest/locked-cta`, {
+          method: 'POST',
+          credentials: 'include',
+        }).catch(() => {});
+      }
     }
     router.push('/(onboarding)/account');
   };
@@ -456,7 +468,7 @@ export default function AnalyzeScreen() {
     const version = selectionVersion.current;
     if (isGuest) {
       if (analyzeLocked) {
-        openAccount();
+        openAccount('locked');
         return;
       }
 
@@ -668,7 +680,7 @@ export default function AnalyzeScreen() {
                 </View>
                 <TouchableOpacity
                   style={styles.upgradeButton}
-                  onPress={openAccount}
+                  onPress={() => openAccount(guestLocked ? 'locked' : 'signup')}
                   activeOpacity={0.7}
                 >
                   <Text style={styles.upgradeButtonText}>Sign up</Text>
@@ -962,7 +974,7 @@ export default function AnalyzeScreen() {
                 <Button
                   title={isGuest ? 'Create a free account' : 'Upgrade for More'}
                   onPress={() =>
-                    isGuest ? openAccount() : router.push('/premium')
+                    isGuest ? openAccount('locked') : router.push('/premium')
                   }
                   variant="primary"
                   size="sm"
@@ -1205,7 +1217,7 @@ export default function AnalyzeScreen() {
 
         {isGuest && (aiAnalysis || analyzeLocked) && (
           <GuestConversionCard
-            onSignup={openAccount}
+            onSignup={() => openAccount(aiAnalysis ? 'signup' : 'locked')}
           />
         )}
 
