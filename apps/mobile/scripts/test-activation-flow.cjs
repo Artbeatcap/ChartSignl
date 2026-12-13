@@ -123,7 +123,7 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
   global.window = {
     HTMLIFrameElement: class {},
     sessionStorage: store(storage), localStorage: store(shared),
-    posthog: { has_opted_in_capturing: () => true, capture: (name, tags) => events.push({name, tags}) },
+    chartAnalytics: { has_opted_in_capturing: () => true, capture: (name, tags) => events.push({name, tags}) },
   };
   const ownerDocument = window.document = {addEventListener() {}, defaultView: window};
   const root = createRoot({nodeType: 1, tagName: 'DIV', ownerDocument, addEventListener() {}});
@@ -395,10 +395,10 @@ test('campaign capture requires consent, ignores untrusted parameters and respec
   const log = [];
   global.window = {sessionStorage:{getItem:()=>null, removeItem:()=>{}}};
   window.location = new URL('https://fixture.invalid/analyze?utm_source=brief&utm_medium=email&utm_campaign=daily_levels&utm_content=unexpected');
-  window.posthog = {capture: (...args)=>log.push(args),has_opted_in_capturing:()=>false};
+  window.chartAnalytics = {capture: (...args)=>log.push(args),has_opted_in_capturing:()=>false};
   trackJourney('chart_open');
   assert.equal(log.length,0);
-  window.posthog.has_opted_in_capturing=()=>true;
+  window.chartAnalytics.has_opted_in_capturing=()=>true;
   trackJourney('chart_open');
   assert.deepEqual(log,[['cs_chart_open',{}]]);
   window.navigator = {doNotTrack:'1'};
@@ -676,7 +676,7 @@ test('verify-email screen shows recovery guidance and hides OTP until enabled', 
   global.window = {
     HTMLIFrameElement: class {},
     localStorage: { setItem() {}, getItem: () => null, removeItem() {} },
-    posthog: { has_opted_in_capturing: () => true, capture: (name, tags) => events.push({ name, tags }) },
+    chartAnalytics: { has_opted_in_capturing: () => true, capture: (name, tags) => events.push({ name, tags }) },
   };
   events.length = 0;
   const ownerDocument = window.document = { addEventListener() {}, defaultView: window };
@@ -807,7 +807,7 @@ test('verification_success is emitted at most once per tab session', () => {
       removeItem: k => store.delete(k),
     },
     navigator: { doNotTrack: '0' },
-    posthog: {
+    chartAnalytics: {
       has_opted_in_capturing: () => true,
       capture: (name, tags) => log.push({ name, tags }),
     },
@@ -827,7 +827,7 @@ function mountVerifyEmail(t, overrides = {}) {
     HTMLIFrameElement: class {},
     localStorage: { setItem() {}, getItem: () => null, removeItem() {} },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    posthog: { has_opted_in_capturing: () => false, capture() {} },
+    chartAnalytics: { has_opted_in_capturing: () => false, capture() {} },
     ...(overrides.window || {}),
   };
   const ownerDocument = window.document = { addEventListener() {}, defaultView: window };

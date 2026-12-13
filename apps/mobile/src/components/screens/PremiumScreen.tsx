@@ -1,3 +1,4 @@
+import { trackJourney } from '../../lib/growthEvents';
 import { screenViewport } from '../../theme/screenViewport';
 import React, { useState, useEffect, useRef } from 'react';
 import {
@@ -137,6 +138,7 @@ export default function PremiumScreen() {
         const retryDelayMs = 1500;
         return refreshSubscription().then((isActive) => {
           if (isActive) {
+            if (Platform.OS === 'web') trackJourney('premium_confirmed');
             setConfirmingAfterCheckout(false);
             router.replace('/(tabs)/analyze');
             Alert.alert(
@@ -267,6 +269,7 @@ export default function PremiumScreen() {
         if (checkoutUrl && typeof checkoutUrl === 'string') {
           // Redirect to Stripe checkout
           if (typeof window !== 'undefined') {
+            trackJourney('checkout_started');
             window.location.assign(checkoutUrl);
           } else {
             await Linking.openURL(checkoutUrl);

@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const root = path.resolve(__dirname, '..', process.argv[2] || 'dist-otp-on');
-const base = 'https://chart.test';
+const measure = process.argv.includes('--analytics');
+const base = measure ? 'https://www.chartsignl.com' : 'https://chart.test';
 const email = 'guest+chartsignltest@example.test';
 const id = '00000000-0000-4000-a000-000000000001';
 const now = new Date().toISOString();
@@ -47,6 +48,7 @@ async function run(browser, mode, width) {
     serviceWorkers: 'block',
   });
   ctx.setDefaultTimeout(6000);
+  const captured = [];
   const requests = [],
     errors = [],
     otp = [],
@@ -74,6 +76,10 @@ async function run(browser, mode, width) {
     };
     const send = (json, status = 200) => route.fulfill({ json, status, headers });
     if (method === 'OPTIONS') return send({});
+    if (measure && u.hostname.endsWith('.i.posthog.com')) {
+      captured.push({ body: req.postDataJSON(), ref: req.headers().referer });
+      return send({ status: 1 });
+    }
     requests.push(method + ' ' + k);
     if (k === '/api/analyze-guest/locked-cta') {
       locked++;
@@ -138,6 +144,11 @@ async function run(browser, mode, width) {
   try {
     await p.goto(base + '/analyze?symbol=AAPL');
     const text = (s) => p.getByText(s, { exact: true });
+    if (measure) {
+      await text('Allow analytics').waitFor();
+      assert.equal(captured.length, 0);
+      await text('Allow analytics').click();
+    }
     if (mode === 'locked') await text('Free try used').waitFor();
     else {
       await text('1 free try').waitFor();
@@ -204,6 +215,22 @@ async function run(browser, mode, width) {
     assert.equal(await snapshot(), null);
     assert.equal(await p.evaluate(() => localStorage.getItem('cs:guest-chart-callback:v1')), null);
     assert.equal(await p.evaluate(() => localStorage.getItem('cs:pending-verification:v1')), null);
+    if (measure) {
+      const names = captured.map(c => c.body.event);
+      for (const event of ['$pageview','cs_guest_complete','cs_account_click','cs_verification_pending',
+        'cs_verification_success','cs_chart_restored']) {
+        assert(names.includes(event), event + ' missing from ' + names.join(','));
+      }
+      assert.equal(new Set(captured.map(c => c.body.distinct_id)).size, 1);
+      for (const { body, ref } of captured) {
+        assert.equal(ref, undefined);
+        assert.equal(body.properties.$process_person_profile, false);
+        assert.equal(body.properties.$geoip_disable, true);
+        for (const value of [email, jwt, id, 'AAPL', 'Local-fixture', '11111111', '01234567', 'access_token', '/auth/callback']) {
+          assert(!JSON.stringify(body).includes(value), 'sensitive data in capture');
+        }
+      }
+    }
     assert.equal(runs, 1);
     assert.equal(locked, 0);
     assert.deepEqual(

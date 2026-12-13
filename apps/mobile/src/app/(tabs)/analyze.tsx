@@ -346,6 +346,7 @@ export default function AnalyzeScreen() {
           direction: levelType === 'support' ? 'crosses_below' : 'crosses_above',
           levelDescription: level.description,
         });
+        if (Platform.OS === 'web') trackJourney('alert_created');
         await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
           // Ignore haptics failures.
         });

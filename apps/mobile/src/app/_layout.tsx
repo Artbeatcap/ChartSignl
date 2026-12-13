@@ -1,5 +1,5 @@
 import React, { Component, useEffect, useRef } from 'react';
-import { Slot, useRouter, useSegments } from 'expo-router';
+import { Slot, useRouter, useSegments, usePathname } from 'expo-router';
 import { View, ActivityIndicator, StyleSheet, Platform, Text } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 import { SystemBars } from 'react-native-edge-to-edge';
@@ -230,10 +230,16 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 }
 
 function RootContent() {
+  const path = usePathname();
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    try { window.chartAnalytics?.visit(path); } catch { /* optional analytics */ }
+  }, [path]);
   // Screens apply their own safe area. Padding here as well stacked a second
   // status-bar and home-indicator gap on top of each screen's SafeAreaView.
   return (
     <View style={styles.screenWrapper}>
+      {Platform.OS === 'web' && <View nativeID="cs-analytics-slot" />}
       <Slot />
     </View>
   );

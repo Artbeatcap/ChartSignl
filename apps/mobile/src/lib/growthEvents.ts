@@ -1,4 +1,4 @@
-// No SDK or network request on startup. A consented host can attach PostHog.
+// The optional web adapter sends only explicitly opted-in actions.
 // Keep attribution at the campaign level. Never include emails, tokens, OTP codes,
 // URLs, user IDs or free text.
 type EventName =
@@ -18,11 +18,19 @@ type EventName =
   | 'chart_restored'
   | 'session_return'
   | 'atlas_complete'
-  | 'atlas_error';
+  | 'atlas_error'
+  | 'analysis_saved'
+  | 'alert_created'
+  | 'checkout_started'
+  | 'premium_confirmed';
 type Sink = {
   has_opted_in_capturing?: () => boolean;
   capture: (name: string, props: Record<string, string>) => void;
 };
+declare global {
+  interface Window { chartAnalytics?: Sink & { visit(path: string): void } }
+}
+
 const key = 'cs:campaign:v1';
 const maxAge = 30 * 60_000;
 const sourcePattern = /^(levels|instagram|tiktok|youtube|x|brief|landing)$/;
@@ -60,8 +68,9 @@ export function clearVerificationSuccessOnce() {
 export function trackJourney(name: EventName) {
   if (typeof window === 'undefined') return;
   try {
-    const sink = (window as Window & {posthog?: Sink}).posthog;
-    if (!sink?.has_opted_in_capturing?.() || window.navigator?.doNotTrack === '1') {
+    const sink = window.chartAnalytics;
+    if (!sink?.has_opted_in_capturing?.() || window.navigator?.doNotTrack === '1' ||
+        (window.navigator as Navigator & { globalPrivacyControl?: boolean })?.globalPrivacyControl) {
       clearCampaign();
       return;
     }

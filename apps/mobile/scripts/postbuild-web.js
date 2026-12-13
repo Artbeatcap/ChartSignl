@@ -2,7 +2,12 @@ const fs = require('fs');
 const path = require('path');
 
 const mobileDir = path.join(__dirname, '..');
-const distDir = path.join(mobileDir, 'dist');
+require('@expo/env').load(mobileDir, { silent: true });
+const analytics = require('./analytics-web.cjs')(
+  process.env.EXPO_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim(),
+  process.env.EXPO_PUBLIC_POSTHOG_REGION?.trim()
+);
+const distDir = path.join(mobileDir, process.argv[2] || 'dist');
 const staticDir = path.join(mobileDir, 'static');
 const indexPath = path.join(distDir, 'index.html');
 const NOINDEX_TAG = '<meta name="robots" content="noindex" />';
@@ -33,4 +38,17 @@ if (html.includes('name="robots"')) {
 } else {
   fs.writeFileSync(indexPath, html.replace('<head>', `<head>\n    ${NOINDEX_TAG}`));
   console.log('postbuild-web: added noindex to index.html');
+}
+
+// The Expo shell and static marketing pages share one same-origin, versioned adapter.
+// Skip password reset, deletion and other standalone utility documents.
+if (analytics) fs.writeFileSync(path.join(distDir, analytics.filename), analytics.source);
+const tag = analytics ? '<script src="/' + analytics.filename + '"></script>' : '';
+for (const file of ['index.html', 'landing.html', 'home.html', 'privacy.html',
+  'ai-support-resistance-levels.html', 'how-to-find-support-and-resistance.html']) {
+  const target = path.join(distDir, file);
+  const html = fs.readFileSync(target, 'utf8')
+    .replace(/<script src="\/cs-analytics-[a-f0-9]+\.js"><\/script>/g, '');
+  if (!html.includes('</head>')) throw new Error('Missing head in ' + file);
+  fs.writeFileSync(target, html.replace('</head>', tag + '</head>'));
 }

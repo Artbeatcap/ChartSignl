@@ -8,6 +8,7 @@ import type {
 } from '@chartsignl/core';
 import { getAccessToken } from './supabase';
 import { API_URL } from './apiConfig';
+import { trackJourney } from './growthEvents';
 
 // Analyze a chart using AI (via our backend).
 // The backend fetches its own price bars for the symbol and interval, so no
@@ -54,6 +55,7 @@ export async function analyzeChartData(
     throw new Error(result.error || 'Analysis failed');
   }
 
+  if (result.analysisId) trackJourney('analysis_saved');
   return result.analysis;
 }
 
