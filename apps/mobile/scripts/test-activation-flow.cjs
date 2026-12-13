@@ -258,8 +258,41 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
     handoff.clearHandoff();
     assert.ok(!storage.has(key) && !shared.has(key));
     stageSignup();
-    assert.equal(handoff.peekChart(JSON.parse(staged).saved + 20 * 60_000, fixture.user.id), null);
+    assert.equal(handoff.peekChart(JSON.parse(staged).saved + 24 * 60 * 60_000, fixture.user.id), null);
     assert.ok(!shared.has(key));
+  });
+  await t.test('90-minute email delay restores the original layers once with a dated warning', () => {
+    const old = JSON.parse(staged);
+    old.saved = Date.now() - 90 * 60_000;
+    old.analysis.analyzedAt = new Date(old.saved).toISOString();
+    storage.set(key, JSON.stringify(old));
+    handoff.sharePendingChart(fixture.user.id);
+    const before = calls.length;
+    fixture.session = {user: fixture.user};
+    fixture.isEmailVerified = true;
+    open('', 'delayed-return');
+    assert.equal(find('StockChart').supportLevels[0].price, 99);
+    assert.equal(find('PredictionSummary').prediction.symbol, 'NVDA');
+    assert.match(find('Text', p => p.testID === 'guest-chart-warning').children, /Prices may have changed/);
+    assert.equal(calls.length, before);
+    assert.ok(!shared.has(key) && !storage.has(key));
+  });
+  await t.test('both clocks expire independently at 24 hours, including after late signup', () => {
+    const start = Date.UTC(2026, 11, 12, 16);
+    const day = 86_400_000;
+    const old = JSON.parse(staged);
+    old.analysis.analyzedAt = new Date(start).toISOString();
+    handoff.rememberChart(old, start);
+    handoff.sharePendingChart(fixture.user.id, start + day - 1000);
+    assert.equal(handoff.peekChart(start + day - 1, fixture.user.id).prediction.symbol, 'NVDA');
+    assert.equal(handoff.peekChart(start + day, fixture.user.id), null);
+    handoff.rememberChart(old, start + day - 5000);
+    const expired = handoff.consumeChart(start + day, fixture.user.id);
+    assert.equal(expired.analysis, null);
+    assert.equal(expired.prediction, null);
+    old.analysis.analyzedAt = new Date(start + day + 61_000).toISOString();
+    handoff.rememberChart(old, start + day);
+    assert.equal(handoff.consumeChart(start + day)?.analysis, null);
   });
   await t.test('malformed shared levels cannot crash the chart on restore', () => {
     stageSignup();
@@ -277,13 +310,13 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
     let callback;
     try {
       window.setTimeout = (fn, delay) => {
-        assert.equal(delay, 15 * 60_000);
+        assert.equal(delay, (24 * 60 - 5) * 60_000);
         callback = fn;
       };
       storage.set(key, staged);
       handoff.sharePendingChart(fixture.user.id, saved + 5 * 60_000);
       assert.ok(shared.has(key));
-      Date.now = () => saved + 20 * 60_000;
+      Date.now = () => saved + 24 * 60 * 60_000;
       callback();
       assert.ok(!shared.has(key));
     } finally {
@@ -331,7 +364,7 @@ test('guest deep link → Atlas → account CTA → authenticated chart with no 
   });
   assert.deepEqual(calls, [['guest','NVDA','1y']]);
   await t.test('stale handoff is discarded, including both result layers', () => {
-    storage.set('cs:guest-chart:v1', JSON.stringify({...JSON.parse(staged), saved: Date.now() - 21 * 60_000}));
+    storage.set('cs:guest-chart:v1', JSON.stringify({...JSON.parse(staged), saved: Date.now() - 24 * 60 * 60_000}));
     fixture.isEmailVerified = true;
     fixture.session = {user: fixture.user};
     fixture.showEmailVerificationModal = false;
@@ -1120,8 +1153,8 @@ test('email link tab gets the owned chart exactly once despite cross-tab sign-in
   callback.reserveCallbackChart(now);
   assert.equal(original.consumeChart(now+30_000,'owner')?.symbol, 'AAPL');
   stage();
-  callback.reserveCallbackChart(now+19*60_000+59_000);
-  assert.equal(callback.consumeChart(now+20*60_000,'owner'), null);
+  callback.reserveCallbackChart(now + 86_400_000 - 1000);
+  assert.equal(callback.consumeChart(now + 86_400_000,'owner'), null);
 });
 
 test('a delayed timer cannot cancel a newer resend deadline in a different tab', async t => {

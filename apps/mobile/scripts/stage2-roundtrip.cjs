@@ -95,7 +95,7 @@ async function run(browser, mode, width) {
         analysis: {
           symbol,
           timeframe: interval,
-          analyzedAt: now,
+          analyzedAt: mode === 'link-delayed' ? new Date(Date.now() - 90 * 60000).toISOString() : now,
           currentPrice: 101,
           supportLevels: [],
           resistanceLevels: [],
@@ -212,6 +212,9 @@ async function run(browser, mode, width) {
       await p.getByTestId('guest-chart-restored').innerText(),
       /AAPL.*No extra run used/
     );
+    const warning = p.getByTestId('guest-chart-warning');
+    assert.match(await warning.innerText(), /Prices may have changed/);
+    assert(await warning.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     assert.equal(await snapshot(), null);
     assert.equal(await p.evaluate(() => localStorage.getItem('cs:guest-chart-callback:v1')), null);
     assert.equal(await p.evaluate(() => localStorage.getItem('cs:pending-verification:v1')), null);
@@ -265,6 +268,7 @@ async function run(browser, mode, width) {
       'otp-no-refresh',
       'link-same-tab',
       'link-closed',
+      'link-delayed',
       'locked',
       'otp',
       'link',

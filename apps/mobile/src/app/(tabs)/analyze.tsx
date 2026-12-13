@@ -821,6 +821,19 @@ export default function AnalyzeScreen() {
           style={styles.layerToggles}
         />
 
+        {restoredAt && (
+          <View style={styles.snapshotBanner}>
+            <Text style={styles.snapshotTitle} testID="guest-chart-restored">
+              {selectedSymbol} guest analysis from {new Date(restoredAt).toLocaleString(undefined, {
+                month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+              })}. No extra run used.
+            </Text>
+            <Text style={styles.snapshotNote} testID="guest-chart-warning">
+              Prices may have changed. These levels and the forecast reflect the original analysis. This snapshot is not saved to History.
+            </Text>
+          </View>
+        )}
+
         {/* Chart */}
         <Card style={styles.chartCard} padding="none">
           {isLoadingData ? (
@@ -941,11 +954,6 @@ export default function AnalyzeScreen() {
         {/* Unified AI Analysis CTA */}
         <View style={styles.aiSection}>
           <View style={styles.ctaWrap}>
-            {restoredAt && (
-              <Text style={styles.aiHint} testID="guest-chart-restored">
-                {selectedSymbol} guest analysis from {new Date(restoredAt).toLocaleTimeString()}. No extra run used. This snapshot is not saved to History.
-              </Text>
-            )}
             <Button
               title={
                 isAnalyzing
@@ -1797,6 +1805,24 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 480,
     alignSelf: 'center',
+  },
+  snapshotBanner: {
+    marginBottom: spacing.md,
+    padding: spacing.md,
+    backgroundColor: colors.primary[50],
+    borderLeftColor: colors.primary[600],
+    borderLeftWidth: 3,
+    borderRadius: borderRadius.md,
+  },
+  snapshotTitle: {
+    ...typography.bodySm,
+    color: colors.primary[900],
+    fontWeight: '600',
+  },
+  snapshotNote: {
+    ...typography.bodySm,
+    color: colors.neutral[700],
+    marginTop: spacing.xs,
   },
   aiHint: {
     ...typography.bodySm,

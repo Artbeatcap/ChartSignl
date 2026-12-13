@@ -8,7 +8,9 @@ type Snapshot = {
 };
 
 const key = 'cs:guest-chart:v1';
-const lifetime = 20 * 60_000;
+// Both the original analysis and the handoff must be under 24 hours old.
+// Peeking, sharing and verifying never restart either clock.
+const lifetime = 24 * 60 * 60_000;
 const intervals = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y']);
 
 type Store = 'sessionStorage' | 'localStorage';

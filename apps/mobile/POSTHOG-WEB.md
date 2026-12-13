@@ -25,4 +25,4 @@ Set filters to cs_surface = web_v1 and use a 24-hour ordered funnel, allowing in
 3. Activation. cs_verification_success > cs_analysis_saved > cs_alert_created
 4. Checkout. cs_checkout_started > cs_premium_confirmed
 
-Email-specific paths miss OAuth. Verification on another browser cannot be joined to a visit. No past actions are replayed on opt-in. Chart restoration still has a 20-minute limit. Premium confirmation means the app observed an active plan after returning from checkout. Use the billing provider for actual revenue and the database for confirmed signup counts.
+Email-specific paths miss OAuth. Verification on another browser cannot be joined to a visit. No past actions are replayed on opt-in. Chart restoration still has a 24-hour limit. Premium confirmation means the app observed an active plan after returning from checkout. Use the billing provider for actual revenue and the database for confirmed signup counts.
